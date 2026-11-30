@@ -7,12 +7,82 @@ using Xunit;
 namespace Spirectl.BridgeMod.Tests;
 
 // Offline coverage for the GodotSceneState producer's gsw-correct ENCODING + SHAPE (the
-// SceneState walk itself is live-host-gated in Sts2GodotSceneStateProducerLiveTests). These
+// SceneState walk itself requires a hosted Godot engine). These
 // assert the exact contract godot-scene-web/packages/core/src/index.ts consumes: raw
 // scalars, engine-native {type,args}, path-first ExtResource refs, bare parent paths, and
 // omitted optionals.
 public sealed class Sts2GodotSceneStateProducerTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SerializeAsyncRunsOffDispatcherThread(bool resourceDocument)
+    {
+        var probe = new SerializationThreadProbe();
+        var started = new TaskCompletionSource<(Task<byte[]> Encoding, int ThreadId)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        // A dedicated thread models Godot's main thread without reusing an xUnit pool thread.
+        var dispatcher = new Thread(() =>
+        {
+            try
+            {
+                var context = new SynchronizationContext();
+                SynchronizationContext.SetSynchronizationContext(context);
+                Sts2MainThreadDispatcher.Capture(context);
+                var encoding = resourceDocument
+                    ? Sts2GodotSceneStateEncoding.SerializeAsync(ResourceWithProperty(probe))
+                    : Sts2GodotSceneStateEncoding.SerializeAsync(SceneWithProperty(probe));
+                started.SetResult((encoding, Environment.CurrentManagedThreadId));
+            }
+            catch (Exception ex)
+            {
+                started.SetException(ex);
+            }
+        });
+        dispatcher.Start();
+
+        try
+        {
+            var (encoding, dispatcherThread) = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await encoding.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.NotEqual(dispatcherThread, probe.ThreadId);
+            Assert.False(probe.WasOnDispatcher);
+            Assert.Null(probe.Context);
+        }
+        finally
+        {
+            dispatcher.Join();
+            Sts2MainThreadDispatcher.ResetForTests();
+        }
+    }
+
+    private static GodotResourceDto ResourceWithProperty(object value)
+        => new("resource", "Resource", null, [], [],
+            new Dictionary<string, object?> { ["value"] = value }, []);
+
+    private static GodotSceneStateDto SceneWithProperty(object value)
+        => new("scene",
+            [new(0, 0, "Root", "Node", null, null, null, null, [], [new("value", value)])],
+            [], [], [], [], "res://test.tscn", []);
+
+    private sealed class SerializationThreadProbe
+    {
+        internal int ThreadId;
+        internal bool WasOnDispatcher;
+        internal SynchronizationContext? Context;
+
+        public int Value
+        {
+            get
+            {
+                ThreadId = Environment.CurrentManagedThreadId;
+                WasOnDispatcher = Sts2MainThreadDispatcher.DescribeStatus().IsOnCapturedThread;
+                Context = SynchronizationContext.Current;
+                return 42;
+            }
+        }
+    }
+
     [Theory]
     [InlineData(".", ".")]        // root's direct children keep the gsw root sentinel
     [InlineData("./Host", "Host")] // engine NodePath form is stripped to the bare path
@@ -81,7 +151,7 @@ public sealed class Sts2GodotSceneStateProducerTests
     }
 
     [Fact]
-    public void SerializeEmbedsInlineSubResourceGradient()
+    public async Task SerializeEmbedsInlineSubResourceGradient()
     {
         // An inline particle `color_ramp`: the node property is a `{type:"SubResource", id}` ref,
         // and the doc's `subResources` table carries the Gradient body with colors/offsets encoded
@@ -125,7 +195,9 @@ public sealed class Sts2GodotSceneStateProducerTests
             BasePath: "res://scenes/screens/char_select/char_select_bg_ironclad.tscn",
             Diagnostics: System.Array.Empty<GodotParseDiagnosticDto>());
 
-        var bytes = Sts2GodotSceneStateEncoding.Serialize(dto);
+        var expected = Sts2GodotSceneStateEncoding.Serialize(dto);
+        var bytes = await Sts2GodotSceneStateEncoding.SerializeAsync(dto);
+        Assert.Equal(expected, bytes);
         using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(bytes));
         var root = doc.RootElement;
 
@@ -151,7 +223,7 @@ public sealed class Sts2GodotSceneStateProducerTests
     }
 
     [Fact]
-    public void SerializeProducesGswGodotSceneStateShape()
+    public async Task SerializeProducesGswGodotSceneStateShape()
     {
         // A 2-node tree (root + child) carrying one raw scalar, one engine-native value,
         // and an ExtResource ref — the union gsw's type guards + value accessors expect.
@@ -187,6 +259,11 @@ public sealed class Sts2GodotSceneStateProducerTests
                     {
                         new("position", Sts2GodotSceneStateEncoding.TypeArgs("Vector2", 1.0, 2.0)),
                         new("scale", 0.5),
+                        new("metadata", new Dictionary<string, object?>
+                        {
+                            ["nested"] = new object?[] { "text", 7L, null, new Dictionary<string, object?> { ["enabled"] = true } },
+                        }),
+                        new("empty", null),
                         new("texture", Sts2GodotSceneStateEncoding.ExtResourceRef("res://art/icon.png")),
                     }),
             },
@@ -197,7 +274,9 @@ public sealed class Sts2GodotSceneStateProducerTests
             BasePath: "res://scenes/card.tscn",
             Diagnostics: System.Array.Empty<GodotParseDiagnosticDto>());
 
-        var bytes = Sts2GodotSceneStateEncoding.Serialize(dto);
+        var expected = Sts2GodotSceneStateEncoding.Serialize(dto);
+        var bytes = await Sts2GodotSceneStateEncoding.SerializeAsync(dto);
+        Assert.Equal(expected, bytes);
         using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(bytes));
         var root = doc.RootElement;
 
@@ -236,13 +315,18 @@ public sealed class Sts2GodotSceneStateProducerTests
         Assert.Equal(JsonValueKind.Number, scale.GetProperty("value").ValueKind); // raw scalar, not type-tagged
         Assert.Equal(0.5, scale.GetProperty("value").GetDouble());
 
-        var texture = props[2];
+        var metadata = props[2].GetProperty("value").GetProperty("nested");
+        Assert.Equal(JsonValueKind.Null, metadata[2].ValueKind);
+        Assert.True(metadata[3].GetProperty("enabled").GetBoolean());
+        Assert.False(props[3].TryGetProperty("value", out _));
+
+        var texture = props[4];
         Assert.Equal("ExtResource", texture.GetProperty("value").GetProperty("type").GetString());
         Assert.Equal("res://art/icon.png", texture.GetProperty("value").GetProperty("path").GetString());
     }
 
     [Fact]
-    public void SerializeResourceProducesGswGodotResourceShape()
+    public async Task SerializeResourceProducesGswGodotResourceShape()
     {
         // A FontVariation document as the resource producer emits it: `kind:"resource"`,
         // header carrying the Godot class, and a KEYED properties map (not the ordered array
@@ -262,7 +346,9 @@ public sealed class Sts2GodotSceneStateProducerTests
             },
             Diagnostics: System.Array.Empty<GodotParseDiagnosticDto>());
 
-        var bytes = Sts2GodotSceneStateEncoding.Serialize(dto);
+        var expected = Sts2GodotSceneStateEncoding.Serialize(dto);
+        var bytes = await Sts2GodotSceneStateEncoding.SerializeAsync(dto);
+        Assert.Equal(expected, bytes);
         using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(bytes));
         var root = doc.RootElement;
 

@@ -35,6 +35,9 @@ public static class Sts2GodotSceneStateProducer
     public static byte[] ProduceJson(Godot.PackedScene scene, string resourcePath)
         => Sts2GodotSceneStateEncoding.Serialize(BuildDto(scene, resourcePath));
 
+    // Main-thread snapshot: every value is copied into managed scalars/collections. The local
+    // collector and lists are no longer mutated after return, so encoding can take ownership
+    // on another thread without retaining any engine objects or deferred Variant reads.
     public static GodotSceneStateDto BuildDto(Godot.PackedScene scene, string resourcePath)
     {
         var state = scene.GetState();

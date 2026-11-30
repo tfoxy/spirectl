@@ -592,7 +592,15 @@ public sealed partial class Sts2AssetExtractProvider : IAssetExtractProvider
     private readonly Sts2SpineCatalogService _spineOperations;
 
     public AssetExtractOperationResult Extract(AssetExtractRequestSnapshot request)
+        => Extract(request, offloadStructureEncoding => ExtractOnMainThreadAsync(request, offloadStructureEncoding));
+
+    internal AssetExtractOperationResult Extract(
+        AssetExtractRequestSnapshot request,
+        Func<bool, Task<AssetExtractOperationResult>> extractOnMainThread)
     {
+        // Synchronous callers already on the game thread must finish structure encoding inline:
+        // an incomplete task would require a dispatcher continuation while this caller blocks.
+        var offloadStructureEncoding = !Sts2MainThreadDispatcher.DescribeStatus().IsOnCapturedThread;
         var stopwatch = Stopwatch.StartNew();
         try
         {
@@ -634,7 +642,9 @@ public sealed partial class Sts2AssetExtractProvider : IAssetExtractProvider
                 {
                     dispatchWait.Dispose();
                     using var adoption = Sts2RenderPhaseProfile.Adopt(recorder);
-                    return await ExtractOnMainThreadAsync(request);
+                    // After capture, structure encoding and result completion need no engine access.
+                    // Do not depend on another dispatcher drain, which may never arrive at shutdown.
+                    return await extractOnMainThread(offloadStructureEncoding).ConfigureAwait(false);
                 }
 
                 var resultTask = request.Timeout is { } timeout

@@ -2226,7 +2226,7 @@ public sealed partial class Sts2HostTests
         Assert.NotNull(method);
 
         var task = Assert.IsAssignableFrom<Task<Spirectl.Sts2.Core.Artifacts.AssetExtractOperationResult>>(
-            method!.Invoke(provider, [request]));
+            method!.Invoke(provider, [request, true]));
         var response = task.GetAwaiter().GetResult();
         var success = response.Error is null;
         var errorMessage = success ? null : response.Error!.Details.FirstOrDefault().Note ?? response.Error.Message;

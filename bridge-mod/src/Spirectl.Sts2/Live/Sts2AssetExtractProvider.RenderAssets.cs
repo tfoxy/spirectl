@@ -2480,15 +2480,16 @@ public sealed partial class Sts2AssetExtractProvider
     // BINARY resource container (`RSRC`/`RSCC` magic, e.g. an exported `.res`) is `application/octet-stream`. If
     // the raw bytes are unavailable (some exports remap a `.tres` to a binary path this reader can't reach), fall
     // back to the JSON producer so the resource is never lost — with a notice so the fallback is not silent.
-    private AssetExtractOperationResult ExtractRawResourceDocument(
+    private async Task<AssetExtractOperationResult> ExtractRawResourceDocumentAsync(
         Resource resource,
         string loadPath,
-        AssetExtractRequestSnapshot request)
+        AssetExtractRequestSnapshot request,
+        bool offloadStructureEncoding)
     {
         var bytes = TryReadRawResourceBytes(loadPath);
         if (bytes.Length == 0)
         {
-            var json = ExtractGodotResource(resource, request);
+            var json = await ExtractGodotResourceAsync(resource, request, offloadStructureEncoding).ConfigureAwait(false);
             return json with
             {
                 Notes = [.. json.Notes, $"format=raw requested but no raw resource bytes were readable at '{loadPath}'; served the GodotResource JSON document instead."],
@@ -2535,12 +2536,14 @@ public sealed partial class Sts2AssetExtractProvider
 
     // Serve a non-scene Resource (today: fonts) as a godot-scene-web GodotResource JSON
     // document — the resource-level analog of ExtractPackedSceneStructure. Runs on the Godot
-    // main thread (property reads require it).
-    private AssetExtractOperationResult ExtractGodotResource(
+    // main thread for capture; worker callers encode the completed managed snapshot on the pool.
+    private async Task<AssetExtractOperationResult> ExtractGodotResourceAsync(
         Resource resource,
-        AssetExtractRequestSnapshot request)
+        AssetExtractRequestSnapshot request,
+        bool offloadStructureEncoding)
     {
-        var bytes = Sts2GodotResourceProducer.ProduceJson(resource);
+        var dto = Sts2GodotResourceProducer.BuildDto(resource);
+        var bytes = await Sts2GodotSceneStateEncoding.SerializeAsync(dto, offloadStructureEncoding).ConfigureAwait(false);
         return AssetExtractOperationResult.SuccessRaw(
             requestId: request.RequestId,
             source: DataSourceKind.Live,
@@ -2584,14 +2587,16 @@ public sealed partial class Sts2AssetExtractProvider
             renderMode: "shader-include-source",
             notes: []);
 
-    private AssetExtractOperationResult ExtractPackedSceneStructure(
+    private async Task<AssetExtractOperationResult> ExtractPackedSceneStructureAsync(
         PackedScene scene,
-        AssetExtractRequestSnapshot request)
+        AssetExtractRequestSnapshot request,
+        bool offloadStructureEncoding)
     {
         // Runs on the Godot main thread (the whole extract is dispatched there), which
         // SceneState walking + Variant reads require.
         var resourcePath = string.IsNullOrWhiteSpace(scene.ResourcePath) ? request.LoadPath : scene.ResourcePath;
-        var bytes = Sts2GodotSceneStateProducer.ProduceJson(scene, resourcePath);
+        var dto = Sts2GodotSceneStateProducer.BuildDto(scene, resourcePath);
+        var bytes = await Sts2GodotSceneStateEncoding.SerializeAsync(dto, offloadStructureEncoding).ConfigureAwait(false);
         return AssetExtractOperationResult.SuccessRaw(
             requestId: request.RequestId,
             source: DataSourceKind.Live,

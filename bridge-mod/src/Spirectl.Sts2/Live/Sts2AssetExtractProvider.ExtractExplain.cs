@@ -15,7 +15,9 @@ namespace Spirectl.Sts2.Live;
 
 public sealed partial class Sts2AssetExtractProvider
 {
-    private async Task<AssetExtractOperationResult> ExtractOnMainThreadAsync(AssetExtractRequestSnapshot request)
+    private async Task<AssetExtractOperationResult> ExtractOnMainThreadAsync(
+        AssetExtractRequestSnapshot request,
+        bool offloadStructureEncoding)
     {
         if (TryParseSpineClipRequest(request, out var spineClip))
         {
@@ -26,7 +28,7 @@ public sealed partial class Sts2AssetExtractProvider
         // node path riding the snapshot; the PackedScene branch then detaches and renders only that subtree.
         if (TryParseSceneSubtreeRequest(request, out var subtreeRequest))
         {
-            return await ExtractOnMainThreadAsync(subtreeRequest);
+            return await ExtractOnMainThreadAsync(subtreeRequest, offloadStructureEncoding).ConfigureAwait(false);
         }
 
         if (TryParseCharacterVisualRequest(request, out var characterVisual))
@@ -41,7 +43,7 @@ public sealed partial class Sts2AssetExtractProvider
 
         if (TryResolveModelResourceRequest(request, out var modelResourceRequest))
         {
-            return await ExtractOnMainThreadAsync(modelResourceRequest);
+            return await ExtractOnMainThreadAsync(modelResourceRequest, offloadStructureEncoding).ConfigureAwait(false);
         }
 
         if (TryParseCombatBackgroundAliasRequest(request, out var combatBackground))
@@ -169,8 +171,8 @@ public sealed partial class Sts2AssetExtractProvider
             && Sts2GodotResourceProducer.IsSupported(atlasTextureResource))
         {
             return WantsRawResourceBytes(request.OutputFormat)
-                ? ExtractRawResourceDocument(atlasTextureResource, loadPath, request)
-                : ExtractGodotResource(atlasTextureResource, request);
+                ? await ExtractRawResourceDocumentAsync(atlasTextureResource, loadPath, request, offloadStructureEncoding).ConfigureAwait(false)
+                : await ExtractGodotResourceAsync(atlasTextureResource, request, offloadStructureEncoding).ConfigureAwait(false);
         }
 
         if (resource is Texture2D texture)
@@ -183,7 +185,7 @@ public sealed partial class Sts2AssetExtractProvider
             // Default/auto/structure -> faithful GodotSceneState JSON for the renderer;
             // explicit raster format -> PNG render (see WantsSceneStructure).
             return WantsSceneStructure(request.OutputFormat)
-                ? ExtractPackedSceneStructure(scene, request)
+                ? await ExtractPackedSceneStructureAsync(scene, request, offloadStructureEncoding).ConfigureAwait(false)
                 : await ExtractPackedSceneAsync(scene, request);
         }
 
@@ -206,8 +208,8 @@ public sealed partial class Sts2AssetExtractProvider
             && Sts2GodotResourceProducer.IsSupported(fontResource))
         {
             return WantsRawResourceBytes(request.OutputFormat)
-                ? ExtractRawResourceDocument(fontResource, loadPath, request)
-                : ExtractGodotResource(fontResource, request);
+                ? await ExtractRawResourceDocumentAsync(fontResource, loadPath, request, offloadStructureEncoding).ConfigureAwait(false)
+                : await ExtractGodotResourceAsync(fontResource, request, offloadStructureEncoding).ConfigureAwait(false);
         }
 
         if (resource is TileSet tileSet)
@@ -245,8 +247,8 @@ public sealed partial class Sts2AssetExtractProvider
             && WantsSceneStructure(request.OutputFormat))
         {
             return WantsRawResourceBytes(request.OutputFormat)
-                ? ExtractRawResourceDocument(resource, loadPath, request)
-                : ExtractGodotResource((Material)resource, request);
+                ? await ExtractRawResourceDocumentAsync(resource, loadPath, request, offloadStructureEncoding).ConfigureAwait(false)
+                : await ExtractGodotResourceAsync((Material)resource, request, offloadStructureEncoding).ConfigureAwait(false);
         }
 
         if (resource is CanvasItemMaterial canvasItemMaterial)

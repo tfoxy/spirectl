@@ -65,12 +65,21 @@ public static class Sts2GodotSceneStateEncoding
     public static byte[] Serialize(GodotSceneStateDto dto)
         => JsonSerializer.SerializeToUtf8Bytes(dto, JsonOptions);
 
+    // Takes exclusive ownership of a completed snapshot. Its entire graph must be managed,
+    // materialized data; no caller may mutate its collections after handing it off. Inline
+    // encoding preserves synchronous completion for callers already blocking on the game thread.
+    internal static Task<byte[]> SerializeAsync(GodotSceneStateDto dto, bool offload = true)
+        => offload ? Task.Run(() => Serialize(dto)) : Task.FromResult(Serialize(dto));
+
     // Non-scene Resource documents (fonts/materials/styleboxes) the renderer parses for
     // properties. Mirrors godot-scene-web `GodotResource`; gsw sniffs `kind:"resource"`.
     public const string ResourceRenderMode = "godot-resource";
 
     public static byte[] Serialize(GodotResourceDto dto)
         => JsonSerializer.SerializeToUtf8Bytes(dto, JsonOptions);
+
+    internal static Task<byte[]> SerializeAsync(GodotResourceDto dto, bool offload = true)
+        => offload ? Task.Run(() => Serialize(dto)) : Task.FromResult(Serialize(dto));
 }
 
 // POCO DTOs mirroring godot-scene-web/packages/core/src/index.ts. Godot-free so the
