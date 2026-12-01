@@ -19,6 +19,8 @@
 #   PREFIX             Directory to link into (default: $HOME/.local/bin).
 #   CARGO_TARGET_DIR   Honoured when locating the built binary (default: <repo>/target).
 set -euo pipefail
+[ -n "${RIG_EXEC_HELD:-}${SPIRECTL_HEAVY_REENTRY:-}" ] || SPIRECTL_HEAVY_REENTRY=1 exec bash "$(dirname "${BASH_SOURCE[0]}")/heavy.sh" install-cli -- bash "$0" "$@"
+unset SPIRECTL_HEAVY_REENTRY
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"

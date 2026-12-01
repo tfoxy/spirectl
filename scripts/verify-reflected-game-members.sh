@@ -46,6 +46,8 @@
 # usage: scripts/verify-reflected-game-members.sh [options] <build-A> <build-B>
 # exit:  0 clean, 3 the two builds diverge, 2 the run was refused
 set -euo pipefail
+[ -n "${RIG_EXEC_HELD:-}${SPIRECTL_HEAVY_REENTRY:-}" ] || SPIRECTL_HEAVY_REENTRY=1 exec bash "$(dirname "${BASH_SOURCE[0]}")/heavy.sh" verify-reflected-game-members -- bash "$0" "$@"
+unset SPIRECTL_HEAVY_REENTRY
 # One collation for every sort/comm/join below, or the differential compares differently-ordered lists.
 export LC_ALL=C
 

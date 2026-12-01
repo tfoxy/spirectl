@@ -77,6 +77,10 @@ Whenever you claim something was proved visually (a screenshot, a crop, a pixel 
 list the concrete image file path(s) that back the claim in the final summary. No visual claim without its image
 path.
 
+## Heavy Validation
+
+Heavy scripts queue through `scripts/heavy.sh` (rig's machine-wide admission queue); you don't need to do anything. If a command seems stuck, run `rig queue`. Exit 75 is a queue timeout, not a failure: retry.
+
 ## Coding Workflow
 
 When making changes:

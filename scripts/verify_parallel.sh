@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+[ -n "${RIG_EXEC_HELD:-}${SPIRECTL_HEAVY_REENTRY:-}" ] || SPIRECTL_HEAVY_REENTRY=1 exec bash "$(dirname "${BASH_SOURCE[0]}")/heavy.sh" verify_parallel -- bash "$0" "$@"
+unset SPIRECTL_HEAVY_REENTRY
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 json=false

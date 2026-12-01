@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# `m78-live-encounter-artifacts --launch` starts a live host, which must not run inside a queue job.
+if [ "${1:-}" != m78-live-encounter-artifacts ] || [[ " $* " != *" --launch "* ]]; then
+  [ -n "${RIG_EXEC_HELD:-}${SPIRECTL_HEAVY_REENTRY:-}" ] || SPIRECTL_HEAVY_REENTRY=1 exec bash "$(dirname "${BASH_SOURCE[0]}")/heavy.sh" validate -- bash "$0" "$@"
+fi
+unset SPIRECTL_HEAVY_REENTRY
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"

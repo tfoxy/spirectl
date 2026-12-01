@@ -9,6 +9,7 @@ trap 'rm -rf "$scratch"; if [[ "$completed" != true ]]; then
   echo "validate-counts self-test did not complete" >&2; exit 1
 fi' EXIT
 export TMPDIR="$scratch"
+export RIG_EXEC_HELD=fixture
 source "$repo_root/scripts/validate.sh"
 VALIDATE_JSON=true
 pass=0
