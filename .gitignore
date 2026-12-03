@@ -3,6 +3,8 @@
 /.codex
 /.codexpotter
 /.claude
+/AGENTS.override.md
+/.AGENTS.override.*
 # Generated DeepSeek Harness overlay (repo-scoped, launched by scripts/dsh). It carries the
 # same local MCP paths as /.mcp.json.
 /.dsh
