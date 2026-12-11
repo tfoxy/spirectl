@@ -17,7 +17,7 @@ What `spirectl` can do today, grouped by area. Each line points at the doc with 
 - Builds and bridge installation select the newest API lane floor at or below the game version:
   `v111` from v0.111.0 and `v113` from v0.113.0. Untested versions use that lane with a warning;
   `bridge-health` reports `untested_game_build` as information. Tested builds are v0.111.0, v0.111.1,
-  v0.113.0, v0.113.1 and v0.114.0. Versions below the oldest floor or with an unparseable version still refuse.
+  v0.113.0, v0.113.1, v0.114.0 and v0.115.0. Versions below the oldest floor or with an unparseable version still refuse.
   Released bridge payloads currently cover `v111`; lane `v113` requires a source checkout.
 - Runtime compatibility failures degrade affected behavior while the remaining bridge starts. Missing
   non-critical members, reflected method signature drift and failed hook families are retained in one

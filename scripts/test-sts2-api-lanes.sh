@@ -49,7 +49,8 @@ with tempfile.TemporaryDirectory(prefix="lane-test-", dir=repo_root / ".local") 
         ("v0.111.2", "v111", True), ("v0.112.9", "v111", True),
         ("v0.113.0", "v113", False), ("v0.113.1", "v113", False),
         ("v0.113.2", "v113", True), ("v0.114.0", "v113", False),
-        ("v0.114.1", "v113", True),
+        ("v0.114.1", "v113", True), ("v0.115.0", "v113", False),
+        ("v0.115.1", "v113", True),
         ("v0.120.0", "v113", True), ("v1.0.0", "v113", True),
         ("v2147483647.0.0", "v113", True), ("v0.1000.0", "v113", True),
     ]:
