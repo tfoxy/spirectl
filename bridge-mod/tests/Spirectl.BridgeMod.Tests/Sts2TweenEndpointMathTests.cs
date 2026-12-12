@@ -246,7 +246,6 @@ public sealed class Sts2TweenEndpointMathTests
     private static Sts2TweenRecorderHooks.StepRecord PropStep(string property, GVariant toRaw, double durationMs = 100)
         => new()
         {
-            Kind = "property",
             Property = property,
             ToRaw = toRaw,
             HasToRaw = true,
@@ -387,7 +386,6 @@ public sealed class Sts2TweenEndpointMathTests
         string property, GVariant fromRaw, GVariant toRaw, double durationMs = 100)
         => new()
         {
-            Kind = "property",
             Property = property,
             ToRaw = toRaw,
             HasToRaw = true,
@@ -489,7 +487,6 @@ public sealed class Sts2TweenEndpointMathTests
         string property, GVariant implicitFromRaw, GVariant toRaw, double durationMs = 100)
         => new()
         {
-            Kind = "property",
             Property = property,
             ToRaw = toRaw,
             HasToRaw = true,
@@ -530,7 +527,6 @@ public sealed class Sts2TweenEndpointMathTests
         // hard-prime a re-anchored node, so its declared From is authoritative over the live pre-tween sample).
         var step = new Sts2TweenRecorderHooks.StepRecord
         {
-            Kind = "property",
             Property = "position:y",
             ToRaw = 236f,
             HasToRaw = true,

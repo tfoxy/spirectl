@@ -81,7 +81,7 @@ internal sealed record GeoClipConfig(
     IReadOnlySet<string>? KnownPageContentIds = null,
     // A log-only investigation aid for validated meshes that no slot claimed. This is deliberately outside every
     // artifact/report DTO: it must not make a diagnostic toggle part of what a client is served.
-    int ForeignCandidateDiagnosticsLimit = 0,
+    int ForeignCandidateDiagnosticsLimit = Sts2SpineGeoClipForeignCandidateDiagnostics.DefaultLimit,
     long? MaxOutputBytes = null)
 {
     internal GeoClipOutputBudget OutputBudget { get; } = new(MaxOutputBytes);
@@ -116,6 +116,7 @@ internal sealed class GeoClipOutputBudget(long? maximumBytes)
 /// </summary>
 internal static class Sts2SpineGeoClipForeignCandidateDiagnostics
 {
+    internal const int DefaultLimit = 0;
     internal const int MaximumLimit = 8;
 
     internal sealed record Summary(
@@ -136,7 +137,7 @@ internal static class Sts2SpineGeoClipForeignCandidateDiagnostics
     internal static int ParseLimit(string? raw)
         => int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
             ? Math.Clamp(parsed, 0, MaximumLimit)
-            : 0;
+            : DefaultLimit;
 
     /// <summary>
     /// Format at most <paramref name="limit"/> summaries. An empty result means the lever is off or association
@@ -6882,7 +6883,7 @@ internal static class Sts2SpineGeoClipRequestLane
         SpineGeoClipBakeRequestSnapshot request,
         string owner,
         out string? rejectedField,
-        int foreignCandidateDiagnosticsLimit = 0)
+        int foreignCandidateDiagnosticsLimit = Sts2SpineGeoClipForeignCandidateDiagnostics.DefaultLimit)
     {
         if (string.IsNullOrWhiteSpace(request.SceneResPath))
         {

@@ -1,11 +1,7 @@
-using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
-using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using System.Threading;
-using System.Threading.Channels;
 using Godot;
 using HarmonyLib;
 using Spirectl.Sts2.Core.Logging;
@@ -13,31 +9,11 @@ using Spirectl.Sts2.Core.Logging;
 namespace Spirectl.Sts2.Live;
 
 /// <summary>
-/// Dev-time recorder for STS2's imperative Godot <see cref="Tween"/> animations. Its animations are built
-/// at run time — a <c>Tween</c> is created, property steps are appended to it, and it is then discarded —
-/// and Godot's Tweener definitions are write-only (no getters), so the ONLY point at which a tween's shape
-/// can be captured is creation time. We Harmony-postfix the tween-building surface, group the resulting
-/// tweeners per <see cref="Tween"/> instance, attribute a trigger (the game method that built the tween),
-/// and emit one JSONL record per completed tween. A later wave folds these records into generated
-/// presentation-catalog <c>transitions</c> entries.
-///
-/// <para>This is the FIRST Harmony patch of a GodotSharp engine binding in this repo (every other hook
-/// patches a MegaCrit game method). Engine-binding methods are thin NativeCalls stubs, so JIT inlining at
-/// the call site could theoretically bypass the patch. A launch-time probe (a milestone counter logged to
-/// <c>bridge.tween.probe</c>) verifies the postfix actually fires before any capture is trusted.</para>
-///
-/// <para>Discipline: hooks are installed unconditionally but INERT unless recording is enabled (a single
-/// volatile-bool check with zero allocation on the disabled path). Recording is enabled via the
-/// <c>SPIRECTL_BRIDGE_TWEEN_RECORD</c> env var (matching <see cref="Sts2AssetLoadGuardOptions"/>). When
-/// enabled, completed records are handed to a bounded channel and drained by a background writer with
-/// drop-on-full semantics (mirroring <c>Sts2VfxSpawnEventHooks</c>): telemetry must never block or
-/// disrupt the game.</para>
+/// Captures Godot tween construction for animation hints and optional JSONL recording.
+/// Deferred finalization sees the complete list of steps before delivering hints.
 /// </summary>
-internal static class Sts2TweenRecorderHooks
+internal static partial class Sts2TweenRecorderHooks
 {
-    public const string EnvVar = "SPIRECTL_BRIDGE_TWEEN_RECORD";
-    public const string OutputDirEnvVar = "SPIRECTL_BRIDGE_TWEEN_RECORD_DIR";
-
     // Independent, programmatically-toggled "lite hint" mode (env is a launch-time convenience for the
     // perf probe only; the real toggle is a facade subscription — see SetHintsEnabled). Enabled it does
     // strictly LESS than recording: it SKIPS the StackTrace trigger capture and all non-timing postfix
@@ -47,14 +23,8 @@ internal static class Sts2TweenRecorderHooks
     private const string ProbeTarget = "bridge.tween.probe";
     private const string ScenePrefix = "res://scenes/";
     private const string SceneSuffix = ".tscn";
-    private const string GameNamespaceRoot = "MegaCrit";
-
-    // Compiler-generated async/coroutine state machine: NFoo+<AnimateIn>d__69.MoveNext -> (NFoo, AnimateIn).
-    private static readonly Regex StateMachineName = new(@"^<(\w+)>d__\d+$", RegexOptions.Compiled);
-
     private static readonly object Sync = new();
     private static bool _installed;
-    private static volatile bool _enabled;
     private static volatile bool _hintsEnabled;
     private static ILogStream? _log;
 
@@ -79,27 +49,16 @@ internal static class Sts2TweenRecorderHooks
 
     // Probe counters (always cheap; only touched on the enabled path).
     private static long _propertyCalls;
-    private static long _recordsFlushed;
     private static long _hintsEmitted;
-
-    // Bounded, drop-on-full JSONL sink drained by a single background writer thread.
-    private static Channel<string>? _sink;
-    private static string? _outputPath;
-
-    public static bool IsEnabled => _enabled;
 
     public static bool IsHintsEnabled => _hintsEnabled;
 
     // Either mode drives the shared hook bodies (TweenProperty capture, address, Trans/Ease).
-    private static bool Active => _enabled || _hintsEnabled;
+    private static bool Active => IsEnabled || _hintsEnabled;
 
     public static long PropertyCallCount => Interlocked.Read(ref _propertyCalls);
 
-    public static long FlushedRecordCount => Interlocked.Read(ref _recordsFlushed);
-
     public static long HintEmitCount => Interlocked.Read(ref _hintsEmitted);
-
-    public static string? OutputPath => _outputPath;
 
     public static void Install(ILogStream logStream)
     {
@@ -113,49 +72,19 @@ internal static class Sts2TweenRecorderHooks
             _log = logStream;
             Sts2MonoModNativeDependencies.EnsureLoaded(logStream);
 
-            var enable = ParseTruthy(System.Environment.GetEnvironmentVariable(EnvVar));
-
-            // The `_installed` latch above is PER-ASSEMBLY-IDENTITY, and an embedder ships a second copy of this
-            // runtime under its own assembly name, so `SPIRECTL_BRIDGE_TWEEN_RECORD=1` arms TWO JSONL writers: the
-            // output path is a UTC timestamp to the second, so the two copies name the same file and both open it
-            // `append: true`, interleaving two full recordings into one stream. The process-global claim gives the
-            // recording to exactly one copy (see Sts2OneShotArmClaim); it is read only when the env var is truthy,
-            // so an unrecorded host still pays exactly the one environment read it paid before.
-            //
-            // SCOPE: the RECORDING only. The Harmony hooks below stay per-copy on purpose — each copy publishes
-            // hints into its OWN EmbeddableAnimationHintHub.Shared (that static is per-assembly-identity too,
-            // despite its "process-wide" doc), so a copy that stood down here would deliver NO hints to the
-            // embedder subscribed through it. Duplicate postfix work is a cost; a claim on Install would be a
-            // product break.
-            if (enable
-                && !Sts2OneShotArmClaim.TryClaim("tween-record", Sts2OneShotArmClaim.SelfOwner, out var recordOwner))
-            {
-                logStream.Write(
-                    BridgeLogLevel.Info,
-                    LogTarget,
-                    $"Tween JSONL recording ({EnvVar}) already armed by {recordOwner}; standing down.");
-                enable = false;
-            }
+            var enable = ShouldArmRecording(logStream);
 
             try
             {
                 var harmony = new Harmony("spirectl.tween-recorder");
                 PatchPostfix(harmony, typeof(Tween), nameof(Tween.TweenProperty), nameof(TweenPropertyPostfix));
-                PatchPostfix(harmony, typeof(Tween), nameof(Tween.TweenInterval), nameof(TweenIntervalPostfix));
-                PatchPostfix(harmony, typeof(Tween), nameof(Tween.TweenCallback), nameof(TweenCallbackPostfix));
-                PatchPostfix(harmony, typeof(Tween), nameof(Tween.TweenMethod), nameof(TweenMethodPostfix));
-                PatchPostfix(harmony, typeof(Tween), nameof(Tween.SetParallel), nameof(SetParallelPostfix));
-                PatchPostfix(harmony, typeof(Tween), nameof(Tween.SetLoops), nameof(SetLoopsPostfix));
-                PatchPostfix(harmony, typeof(Tween), nameof(Tween.Parallel), nameof(ParallelPostfix));
-                PatchPostfix(harmony, typeof(Tween), nameof(Tween.Chain), nameof(ChainPostfix));
+                InstallRecordingTweenHooks(harmony);
                 PatchPostfix(harmony, typeof(Tween), nameof(Tween.SetTrans), nameof(TweenSetTransPostfix));
                 PatchPostfix(harmony, typeof(Tween), nameof(Tween.SetEase), nameof(TweenSetEasePostfix));
                 PatchPostfix(harmony, typeof(PropertyTweener), nameof(PropertyTweener.From), nameof(FromPostfix));
-                PatchPostfix(harmony, typeof(PropertyTweener), nameof(PropertyTweener.FromCurrent), nameof(FromCurrentPostfix));
                 PatchPostfix(harmony, typeof(PropertyTweener), nameof(PropertyTweener.SetTrans), nameof(SetTransPostfix));
                 PatchPostfix(harmony, typeof(PropertyTweener), nameof(PropertyTweener.SetEase), nameof(SetEasePostfix));
-                PatchPostfix(harmony, typeof(PropertyTweener), nameof(PropertyTweener.SetDelay), nameof(SetDelayPostfix));
-                PatchPostfix(harmony, typeof(PropertyTweener), nameof(PropertyTweener.AsRelative), nameof(AsRelativePostfix));
+                InstallRecordingPropertyHooks(harmony);
                 // A killed/stopped tween must stop polluting the mirror (drop its hint, unfreeze its nodes).
                 PatchPostfix(harmony, typeof(Tween), nameof(Tween.Kill), nameof(KillPostfix));
                 PatchPostfix(harmony, typeof(Tween), nameof(Tween.Stop), nameof(KillPostfix));
@@ -196,8 +125,8 @@ internal static class Sts2TweenRecorderHooks
             logStream.Write(
                 BridgeLogLevel.Info,
                 LogTarget,
-                $"Installed tween-recorder hooks (18 postfixes). recording={_enabled} hints={_hintsEnabled}. "
-                + $"Enable recording at launch with {EnvVar}=1; enable hints with {HintsEnvVar}=1.");
+                $"Installed tween-recorder hooks ({HookCount} postfixes). recording={IsEnabled} hints={_hintsEnabled}. "
+                + HookEnableInstructions);
         }
     }
 
@@ -219,53 +148,6 @@ internal static class Sts2TweenRecorderHooks
             LogTarget,
             $"Tween animation-hints {(value ? "ENABLED" : "DISABLED")}. "
             + $"hintsEmitted={HintEmitCount} propertyCalls={PropertyCallCount}.");
-    }
-
-    public static void Enable()
-    {
-        lock (Sync)
-        {
-            if (_enabled)
-            {
-                return;
-            }
-
-            _sink = Channel.CreateBounded<string>(new BoundedChannelOptions(capacity: 4096)
-            {
-                FullMode = BoundedChannelFullMode.DropWrite,
-                SingleReader = true,
-                SingleWriter = false,
-            });
-            _outputPath = ResolveOutputPath();
-            var sink = _sink;
-            var path = _outputPath;
-            var writer = new Thread(() => DrainWriter(sink.Reader, path))
-            {
-                IsBackground = true,
-                Name = "spirectl-tween-writer",
-            };
-            writer.Start();
-            _enabled = true;
-            _log?.Write(BridgeLogLevel.Info, LogTarget, $"Tween recording ENABLED. Writing JSONL to {path}.");
-        }
-    }
-
-    public static void Disable()
-    {
-        lock (Sync)
-        {
-            if (!_enabled)
-            {
-                return;
-            }
-
-            _enabled = false;
-            _sink?.Writer.TryComplete();
-            _log?.Write(
-                BridgeLogLevel.Info,
-                LogTarget,
-                $"Tween recording DISABLED. propertyCalls={PropertyCallCount} recordsFlushed={FlushedRecordCount} path={_outputPath}.");
-        }
     }
 
     private static void PatchPostfix(Harmony harmony, Type declaring, string method, string postfix)
@@ -299,13 +181,7 @@ internal static class Sts2TweenRecorderHooks
         {
             var record = GetOrCreateRecord(__instance);
             var step = record.BeginStep("property");
-            step.Property = property?.ToString();
-            step.To = VariantToJson(finalVal);
-            // Keep the raw Variant too, so endpoint resolution reads the exact value (Vector2/float) without
-            // a JSON round-trip. Value-typed for the transform props we resolve, so it survives to the deferred emit.
-            step.ToRaw = finalVal;
-            step.HasToRaw = true;
-            step.DurationMs = duration * 1000.0;
+            CapturePropertyStep(step, property?.ToString(), finalVal, duration);
             // Implicit tween START: sample the property's CURRENT value NOW (registration time). The tween has not
             // stepped yet — the node still sits at its pre-tween value — so this is the true animation start. Explicit
             // `.From(...)` (FromPostfix, runs AFTER this) still wins via HasFromRaw. Best-effort; gated by the kill-switch.
@@ -324,6 +200,17 @@ internal static class Sts2TweenRecorderHooks
         {
             // Telemetry must never disrupt the game.
         }
+    }
+
+    internal static void CapturePropertyStep(StepRecord step, string? property, Variant finalVal, double duration)
+    {
+        step.Property = property;
+        step.To = VariantToJson(finalVal);
+        // Keep the raw Variant too, so endpoint resolution reads the exact value (Vector2/float) without
+        // a JSON round-trip. Value-typed for the transform props we resolve, so it survives to the deferred emit.
+        step.ToRaw = finalVal;
+        step.HasToRaw = true;
+        step.DurationMs = duration * 1000.0;
     }
 
     // Sample a property step's IMPLICIT start: the target's CURRENT value at TweenProperty registration time (pre-tween).
@@ -345,125 +232,6 @@ internal static class Sts2TweenRecorderHooks
         catch
         {
             // A property with no getter / an exotic type: skip the implicit start, never disturb the game.
-        }
-    }
-
-    private static void TweenIntervalPostfix(Tween __instance, double time)
-    {
-        if (!_enabled)
-        {
-            return;
-        }
-
-        try
-        {
-            var record = GetOrCreateRecord(__instance);
-            var step = record.BeginStep("interval");
-            step.DurationMs = time * 1000.0;
-        }
-        catch
-        {
-        }
-    }
-
-    private static void TweenCallbackPostfix(Tween __instance)
-    {
-        if (!_enabled)
-        {
-            return;
-        }
-
-        try
-        {
-            var record = GetOrCreateRecord(__instance);
-            record.BeginStep("callback");
-        }
-        catch
-        {
-        }
-    }
-
-    private static void TweenMethodPostfix(Tween __instance, double duration)
-    {
-        if (!_enabled)
-        {
-            return;
-        }
-
-        try
-        {
-            var record = GetOrCreateRecord(__instance);
-            var step = record.BeginStep("method");
-            step.DurationMs = duration * 1000.0;
-        }
-        catch
-        {
-        }
-    }
-
-    private static void SetParallelPostfix(Tween __instance, bool parallel)
-    {
-        if (!_enabled)
-        {
-            return;
-        }
-
-        try
-        {
-            var record = GetOrCreateRecord(__instance);
-            record.DefaultParallel = parallel;
-            record.PendingParallel = parallel;
-        }
-        catch
-        {
-        }
-    }
-
-    private static void SetLoopsPostfix(Tween __instance, int loops)
-    {
-        if (!_enabled)
-        {
-            return;
-        }
-
-        try
-        {
-            GetOrCreateRecord(__instance).Loops = loops;
-        }
-        catch
-        {
-        }
-    }
-
-    private static void ParallelPostfix(Tween __instance)
-    {
-        if (!_enabled)
-        {
-            return;
-        }
-
-        try
-        {
-            GetOrCreateRecord(__instance).PendingParallel = true;
-        }
-        catch
-        {
-        }
-    }
-
-    private static void ChainPostfix(Tween __instance)
-    {
-        if (!_enabled)
-        {
-            return;
-        }
-
-        try
-        {
-            GetOrCreateRecord(__instance).PendingParallel = false;
-        }
-        catch
-        {
         }
     }
 
@@ -518,23 +286,7 @@ internal static class Sts2TweenRecorderHooks
         {
             step.FromRaw = value;
             step.HasFromRaw = true;
-            if (_enabled)
-            {
-                step.From = VariantToJson(value);
-            }
-        }
-    }
-
-    private static void FromCurrentPostfix(PropertyTweener __instance)
-    {
-        if (!Active)
-        {
-            return;
-        }
-
-        if (StepRecords.TryGetValue(__instance, out var step))
-        {
-            step.FromCurrent = true;
+            CaptureRecordingFrom(step, value);
         }
     }
 
@@ -561,32 +313,6 @@ internal static class Sts2TweenRecorderHooks
         if (StepRecords.TryGetValue(__instance, out var step))
         {
             step.Ease = ease.ToString();
-        }
-    }
-
-    private static void SetDelayPostfix(PropertyTweener __instance, double delay)
-    {
-        if (!_enabled)
-        {
-            return;
-        }
-
-        if (StepRecords.TryGetValue(__instance, out var step))
-        {
-            step.DelayMs = delay * 1000.0;
-        }
-    }
-
-    private static void AsRelativePostfix(PropertyTweener __instance)
-    {
-        if (!_enabled)
-        {
-            return;
-        }
-
-        if (StepRecords.TryGetValue(__instance, out var step))
-        {
-            step.AsRelative = true;
         }
     }
 
@@ -673,12 +399,7 @@ internal static class Sts2TweenRecorderHooks
 
         var record = new TweenRecord();
 
-        // The StackTrace trigger capture is the dominant per-tween cost and is a RECORDING concern only
-        // (it names the game method that built the tween, folded into the catalog). Lite hint mode skips it.
-        if (_enabled)
-        {
-            CaptureTrigger(record);
-        }
+        CaptureTrigger(record);
 
         TweenRecords.Add(tween, record);
 
@@ -689,7 +410,7 @@ internal static class Sts2TweenRecorderHooks
         {
             try
             {
-                Finalize(record);
+                FinalizeCapture(record);
             }
             catch
             {
@@ -699,7 +420,7 @@ internal static class Sts2TweenRecorderHooks
         return record;
     }
 
-    private static void Finalize(TweenRecord record)
+    internal static void FinalizeCapture(TweenRecord record)
     {
         if (record.Flushed)
         {
@@ -712,10 +433,7 @@ internal static class Sts2TweenRecorderHooks
             return;
         }
 
-        if (_enabled)
-        {
-            WriteRecord(record);
-        }
+        WriteRecord(record);
 
         // A cancelled (killed/stopped) tween still records for JSONL/catalog fidelity, but must NOT emit a mirror
         // hint: it was superseded before it could play, so replaying its endpoint would animate the wrong thing
@@ -723,21 +441,6 @@ internal static class Sts2TweenRecorderHooks
         if (_hintsEnabled && !record.Cancelled)
         {
             EmitHints(record);
-        }
-    }
-
-    private static void WriteRecord(TweenRecord record)
-    {
-        var sink = _sink;
-        if (sink is null)
-        {
-            return;
-        }
-
-        var json = record.ToJson().ToJsonString();
-        if (sink.Writer.TryWrite(json))
-        {
-            Interlocked.Increment(ref _recordsFlushed);
         }
     }
 
@@ -760,19 +463,19 @@ internal static class Sts2TweenRecorderHooks
         // two channels: a TRANSFORM endpoint (parallel position + scale + rotation) attached to that group's
         // longest-duration transform step, and an OPACITY endpoint (modulate alpha fade) attached to its
         // longest-duration alpha step — each hint's duration is what the client uses for that channel's CSS transition.
-        // Gated to Loops==0 (a one-shot CSS transition can't loop). Every other step — and every step when no resolver
+        // Skip endpoints for recorded loops (a one-shot CSS transition can't loop). Every step when no resolver
         // is wired — stays a plain timing hint. Best-effort: any failure drops only the endpoints, never the timing
         // hint or the game.
         Dictionary<StepRecord, IReadOnlyList<double>>? endTransformByAnchor = null;
         Dictionary<StepRecord, double>? endOpacityByAnchor = null;
         Dictionary<StepRecord, IReadOnlyList<double>>? startTransformByAnchor = null;
         Dictionary<StepRecord, double>? startOpacityByAnchor = null;
-        if (record.Loops == 0 && EndpointResolver is { } resolve)
+        if (!record.HasRecordedLoops && EndpointResolver is { } resolve)
         {
             var byTarget = new Dictionary<ulong, List<StepRecord>>();
             foreach (var step in record.Steps)
             {
-                if (step.Kind != "property" || step.Property is null)
+                if (step.Property is null)
                 {
                     continue;
                 }
@@ -835,7 +538,7 @@ internal static class Sts2TweenRecorderHooks
 
         foreach (var step in record.Steps)
         {
-            if (step.Kind != "property" || step.Property is null)
+            if (step.Property is null)
             {
                 continue;
             }
@@ -1016,11 +719,6 @@ internal static class Sts2TweenRecorderHooks
 
         foreach (var step in steps)
         {
-            if (step.Kind != "property")
-            {
-                continue;
-            }
-
             if (TryTransformChange(step) is { } change)
             {
                 any = true;
@@ -1124,36 +822,6 @@ internal static class Sts2TweenRecorderHooks
         }
     }
 
-    private static void CaptureTrigger(TweenRecord record)
-    {
-        // Stack walk only happens on the enabled path. Skip file info for speed.
-        var trace = new StackTrace(2, fNeedFileInfo: false);
-        for (var i = 0; i < trace.FrameCount; i++)
-        {
-            var method = trace.GetFrame(i)?.GetMethod();
-            var declaring = method?.DeclaringType;
-            if (declaring?.Namespace is not { } ns || !ns.StartsWith(GameNamespaceRoot, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            // Coroutine/async state machine: NFoo+<AnimateIn>d__69.MoveNext -> class NFoo, method AnimateIn.
-            var match = StateMachineName.Match(declaring.Name);
-            if (match.Success && declaring.DeclaringType is { } outer)
-            {
-                record.TriggerClass = outer.Name;
-                record.TriggerMethod = match.Groups[1].Value;
-            }
-            else
-            {
-                record.TriggerClass = declaring.Name;
-                record.TriggerMethod = method!.Name;
-            }
-
-            return;
-        }
-    }
-
     private static void LogProbeMilestone(long count)
     {
         // Log at geometric milestones so the 500-entry log ring isn't flooded but the probe is observable.
@@ -1233,71 +901,6 @@ internal static class Sts2TweenRecorderHooks
         }
     }
 
-    private static string ResolveOutputPath()
-    {
-        var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss");
-        var fileName = $"{stamp}.jsonl";
-        var dirOverride = System.Environment.GetEnvironmentVariable(OutputDirEnvVar);
-        string dir;
-        if (!string.IsNullOrWhiteSpace(dirOverride))
-        {
-            dir = dirOverride;
-        }
-        else
-        {
-            try
-            {
-                dir = ProjectSettings.GlobalizePath("user://spirectl/tween-records");
-            }
-            catch
-            {
-                dir = Path.Combine(Path.GetTempPath(), "spirectl-tween-records");
-            }
-        }
-
-        try
-        {
-            Directory.CreateDirectory(dir);
-        }
-        catch
-        {
-        }
-
-        return Path.Combine(dir, fileName);
-    }
-
-    private static void DrainWriter(ChannelReader<string> reader, string path)
-    {
-        try
-        {
-            using var writer = new StreamWriter(path, append: true) { AutoFlush = true };
-            while (true)
-            {
-                if (!reader.TryRead(out var line))
-                {
-                    if (!SpinWaitForItem(reader))
-                    {
-                        break;
-                    }
-
-                    continue;
-                }
-
-                writer.WriteLine(line);
-            }
-        }
-        catch (Exception ex)
-        {
-            _log?.Write(BridgeLogLevel.Warn, LogTarget, $"Tween JSONL writer stopped: {ex.GetType().Name}: {ex.Message}");
-        }
-    }
-
-    private static bool SpinWaitForItem(ChannelReader<string> reader)
-    {
-        var wait = reader.WaitToReadAsync();
-        return wait.IsCompletedSuccessfully ? wait.Result : wait.AsTask().GetAwaiter().GetResult();
-    }
-
     private static bool ParseTruthy(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
@@ -1312,19 +915,19 @@ internal static class Sts2TweenRecorderHooks
         };
     }
 
-    private sealed class TweenRecord
+    static partial void InstallRecordingTweenHooks(Harmony harmony);
+    static partial void InstallRecordingPropertyHooks(Harmony harmony);
+    static partial void CaptureTrigger(TweenRecord record);
+    static partial void CaptureRecordingFrom(StepRecord step, Variant value);
+    static partial void WriteRecord(TweenRecord record);
+
+    internal sealed partial class TweenRecord
     {
         public string? Scene;
         public string? Node;
-        public string? TargetType;
         public ulong TargetInstanceId;
-        public string? TriggerClass;
-        public string? TriggerMethod;
-        public bool DefaultParallel;
-        public bool PendingParallel;
         public string? DefaultTrans;
         public string? DefaultEase;
-        public int Loops;
         public bool Flushed;
         // Set by KillPostfix when the tween is killed/stopped before its deferred Finalize runs: skip EmitHints so no
         // ghost/reverse hint ships (the JSONL WriteRecord still runs for catalog fidelity).
@@ -1334,16 +937,9 @@ internal static class Sts2TweenRecorderHooks
 
         public StepRecord BeginStep(string kind)
         {
-            var step = new StepRecord
-            {
-                Order = Steps.Count,
-                Kind = kind,
-                // First tweener runs alone; every later one reads the running parallel state.
-                Parallel = Steps.Count > 0 && PendingParallel,
-            };
+            var step = new StepRecord();
+            CaptureRecordingStepLayout(step, kind);
             Steps.Add(step);
-            // parallel()/chain() are one-shot for the next tweener; set_parallel is the persistent default.
-            PendingParallel = DefaultParallel;
             return step;
         }
 
@@ -1355,7 +951,7 @@ internal static class Sts2TweenRecorderHooks
             }
 
             AddressCaptured = true;
-            TargetType = target.GetType().Name;
+            CaptureRecordingTargetType(target);
             TargetInstanceId = target.GetInstanceId();
 
             if (target is not Node node)
@@ -1377,49 +973,18 @@ internal static class Sts2TweenRecorderHooks
             }
         }
 
-        public JsonObject ToJson()
-        {
-            var steps = new JsonArray();
-            foreach (var step in Steps)
-            {
-                steps.Add(step.ToJson());
-            }
-
-            return new JsonObject
-            {
-                ["scene"] = Scene,
-                ["node"] = Node,
-                ["targetType"] = TargetType,
-                ["targetInstanceId"] = TargetInstanceId,
-                ["trigger"] = new JsonObject
-                {
-                    ["class"] = TriggerClass,
-                    ["method"] = TriggerMethod,
-                },
-                ["defaultParallel"] = DefaultParallel,
-                ["defaultTrans"] = DefaultTrans,
-                ["defaultEase"] = DefaultEase,
-                ["loops"] = Loops,
-                ["steps"] = steps,
-            };
-        }
+        partial void CaptureRecordingStepLayout(StepRecord step, string kind);
+        partial void CaptureRecordingTargetType(GodotObject target);
     }
 
     // `internal` (not private) so unit tests can build step lists for the Godot-free opacity/channel mapping.
-    internal sealed class StepRecord
+    internal sealed partial class StepRecord
     {
-        public int Order;
-        public string Kind = "property";
         public string? Property;
-        public JsonNode? From;
         public JsonNode? To;
-        public bool FromCurrent;
-        public bool AsRelative;
         public double DurationMs;
         public string? Trans;
         public string? Ease;
-        public double? DelayMs;
-        public bool Parallel;
         // Raw target Variant, retained so endpoint resolution reads the exact value without a JSON
         // round-trip. Value-typed (Vector2/float) for the props we resolve.
         public Variant ToRaw;
@@ -1438,57 +1003,5 @@ internal static class Sts2TweenRecorderHooks
         // This STEP's own tween target (a single tween may animate multiple nodes in parallel). Endpoint resolution attributes each
         // step's endpoint hint to this node; 0 when unresolved (falls back to the record's first-target address).
         public ulong TargetInstanceId;
-
-        public JsonObject ToJson()
-        {
-            var obj = new JsonObject
-            {
-                ["order"] = Order,
-                ["kind"] = Kind,
-                ["durationMs"] = DurationMs,
-                ["parallel"] = Parallel,
-            };
-
-            if (Property is not null)
-            {
-                obj["prop"] = Property;
-            }
-
-            if (FromCurrent)
-            {
-                obj["fromCurrent"] = true;
-            }
-            else if (From is not null)
-            {
-                obj["from"] = From;
-            }
-
-            if (To is not null)
-            {
-                obj["to"] = To;
-            }
-
-            if (Trans is not null)
-            {
-                obj["trans"] = Trans;
-            }
-
-            if (Ease is not null)
-            {
-                obj["ease"] = Ease;
-            }
-
-            if (DelayMs is { } delay)
-            {
-                obj["delayMs"] = delay;
-            }
-
-            if (AsRelative)
-            {
-                obj["asRelative"] = true;
-            }
-
-            return obj;
-        }
     }
 }

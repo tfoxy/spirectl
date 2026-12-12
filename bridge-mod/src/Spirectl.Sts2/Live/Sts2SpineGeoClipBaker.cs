@@ -100,15 +100,6 @@ internal static class Sts2SpineGeoClipBaker
     // the default and why this is a lever rather than a decision.
     private const string BatchForeignOkEnv = "SPIRECTL_SPINE_GEOCLIP_BATCH_FOREIGN_OK";
 
-    // Opt-in only, capped at Sts2SpineGeoClipForeignCandidateDiagnostics.MaximumLimit. This diagnoses meshes
-    // that passed the existing filter but were left unclaimed; it is log-only and never changes the artifact,
-    // association, batch fallback, or refusal verdict. Read by BOTH lanes — the env-armed one-shot in Install
-    // and the on-demand request lane a host's /geoclips/ route runs — because they share one bake and a
-    // diagnostic only the env lane could arm left the lane that serves users unable to explain itself. It is
-    // deliberately NOT in Sts2SpineGeoClipLevers.Signature: being log-only it decides no verdict, and folding it
-    // in would split the refusal memo's keyspace over a switch that changes nothing the memo answers.
-    private const string ForeignCandidateDiagnosticsEnv = "SPIRECTL_SPINE_GEOCLIP_FOREIGN_DIAGNOSTICS";
-
     // Run-wide POSE-ONLY defaults. Per-target `&pose=1` / `&t=` in the spec are the finer-grained lever; these
     // exist so a whole sweep can be flipped to single-pose without rewriting every chunk of the spec.
     private const string PoseOnlyEnv = "SPIRECTL_SPINE_GEOCLIP_POSE_ONLY";
@@ -198,8 +189,7 @@ internal static class Sts2SpineGeoClipBaker
                 // had been reverted here.
                 Sts2SpineGeoClipWalk.ResolveDenseSweepOnly(
                     System.Environment.GetEnvironmentVariable(DenseSweepEnv)),
-                ForeignCandidateDiagnosticsLimit: Sts2SpineGeoClipForeignCandidateDiagnostics.ParseLimit(
-                    System.Environment.GetEnvironmentVariable(ForeignCandidateDiagnosticsEnv)));
+                ForeignCandidateDiagnosticsLimit: ReadForeignCandidateDiagnosticsLimit());
 
             Log(
                 logStream,
@@ -265,6 +255,24 @@ internal static class Sts2SpineGeoClipBaker
             () => BakeOnDemandUncached(request, logStream),
             log: note => Log(logStream, note));
 
+    // Both bake lanes resolve this log-only setting before building their config.
+    private static int ReadForeignCandidateDiagnosticsLimit()
+    {
+#if SPIRECTL_DEV_PATHS
+        return Sts2SpineGeoClipForeignCandidateDiagnostics.ParseLimit(
+            System.Environment.GetEnvironmentVariable("SPIRECTL_SPINE_GEOCLIP_FOREIGN_DIAGNOSTICS"));
+#else
+        return Sts2SpineGeoClipForeignCandidateDiagnostics.DefaultLimit;
+#endif
+    }
+
+    internal static GeoClipConfig? PlanOnDemand(SpineGeoClipBakeRequestSnapshot request, out string? rejected)
+        => Sts2SpineGeoClipRequestLane.PlanConfig(
+            request,
+            Sts2OneShotArmClaim.SelfOwner,
+            out rejected,
+            ReadForeignCandidateDiagnosticsLimit());
+
     /// <summary>
     /// <see cref="BakeOnDemand"/> with the refusal memo taken off: plan, validate, and run the bake.
     /// </summary>
@@ -272,17 +280,7 @@ internal static class Sts2SpineGeoClipBaker
         SpineGeoClipBakeRequestSnapshot request,
         ILogStream? logStream)
     {
-        // The SAME variable, parse and cap the env lane arms with (see the ForeignCandidateDiagnosticsEnv read in
-        // Install). It is resolved here rather than inside PlanConfig so that method stays pure — and it is
-        // resolved AT ALL because both lanes share BakeRigOnMainThreadAsync, which only ever sees the limit the
-        // config carries: leaving it at the record default made the lane the product's /geoclips/ route runs the
-        // one lane that could not report why association left a validated mesh unclaimed.
-        var config = Sts2SpineGeoClipRequestLane.PlanConfig(
-            request,
-            Sts2OneShotArmClaim.SelfOwner,
-            out var rejected,
-            Sts2SpineGeoClipForeignCandidateDiagnostics.ParseLimit(
-                System.Environment.GetEnvironmentVariable(ForeignCandidateDiagnosticsEnv)));
+        var config = PlanOnDemand(request, out var rejected);
         if (config is null)
         {
             return SpineGeoClipBakeResultSnapshot.Failure(

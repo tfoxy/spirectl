@@ -2035,6 +2035,36 @@ bounds: 100, 200, 120, 140
         Assert.Equal(expected, config!.ForeignCandidateDiagnosticsLimit);
     }
 
+#if ENABLE_STS2_LIVE_HOST
+    [Theory]
+    [InlineData(null, 0)]
+#if SPIRECTL_DEV_PATHS
+    [InlineData("3", 3)]
+#else
+    [InlineData("3", 0)]
+#endif
+    public void ForeignCandidateDiagnostics_OnDemandPlanRespectsBuildSwitch(string? raw, int expected)
+    {
+        const string env = "SPIRECTL_SPINE_GEOCLIP_FOREIGN_DIAGNOSTICS";
+        var previousValue = Environment.GetEnvironmentVariable(env);
+        try
+        {
+            Environment.SetEnvironmentVariable(env, raw);
+            var config = Sts2SpineGeoClipBaker.PlanOnDemand(
+                new SpineGeoClipBakeRequestSnapshot("res://scene.tscn", null, "idle", null, "/tmp/geoclips"),
+                out var rejected);
+
+            Assert.Null(rejected);
+            Assert.NotNull(config);
+            Assert.Equal(expected, config.ForeignCandidateDiagnosticsLimit);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(env, previousValue);
+        }
+    }
+#endif
+
     [Fact]
     public void ForeignCandidateDiagnostics_OffEmitsNothingAndOnLogsOnlyCappedGenericSummaries()
     {

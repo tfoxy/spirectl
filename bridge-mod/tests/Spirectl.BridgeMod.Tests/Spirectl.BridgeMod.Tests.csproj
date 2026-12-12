@@ -14,6 +14,10 @@
     <DefineConstants>$(DefineConstants);ENABLE_STS2_LIVE_HOST</DefineConstants>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(SpirectlDevPaths)' != 'false'">
+    <DefineConstants>$(DefineConstants);SPIRECTL_DEV_PATHS</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
     <PackageReference Include="xunit" Version="2.9.2" />
