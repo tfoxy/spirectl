@@ -2,6 +2,7 @@ using System.Reflection;
 using Godot;
 using HarmonyLib;
 using Spirectl.Sts2.Core.Logging;
+using Spirectl.Sts2.Embedding;
 
 namespace Spirectl.Sts2.Live;
 
@@ -53,8 +54,8 @@ namespace Spirectl.Sts2.Live;
 /// event-driven, never per-frame. <c>BeginDrag</c> and <c>StopAnimations</c> additionally CANCEL any open window,
 /// so a card that is picked up, cleared or removed from the tree resumes streaming immediately.</para>
 ///
-/// <para>Discipline, matching every other telemetry hook here: installed unconditionally but INERT unless a hint
-/// subscriber is attached (one volatile-bool read on the disabled path), never blocking, and never allowed to throw
+/// <para>Schedule subscribers receive the same motion on the holder's local transform channels. Each output has
+/// its own subscription gate. The hooks never block and are never allowed to throw
 /// into the game. The publish is DEFERRED to the next idle frame, both because that is where the three channels of
 /// one batch have all landed (which is what makes ONE coalesced hint possible) and because the watcher's node
 /// registry is read there on the same thread as the capture walk.</para>
@@ -113,7 +114,7 @@ internal static class Sts2HandHolderHooks
     // Registered by Sts2RuntimeFactory, backed by the live scene watcher. EndpointResolver maps the coalesced
     // target into the watcher's streamed space AND opens the suppression window; WindowCanceller collapses an open
     // window when a fresh batch produces no hint. Null when no watcher is wired (tests / recording-only) — then
-    // nothing is published at all, because a hint without its window is pure wire cost for a client that would
+    // there is no hint, because a hint without its window is pure wire cost for a client that would
     // still be receiving every streamed frame.
     internal static Func<ulong, TweenTargetChange, double, TweenEndpoint?>? EndpointResolver { get => Sts2SceneAnimationCallbacks.HandEndpointResolver; set => Sts2SceneAnimationCallbacks.HandEndpointResolver = value; }
     internal static Action<IReadOnlyCollection<ulong>, bool>? WindowCanceller { get => Sts2SceneAnimationCallbacks.HandWindowCanceller; set => Sts2SceneAnimationCallbacks.HandWindowCanceller = value; }
@@ -136,6 +137,8 @@ internal static class Sts2HandHolderHooks
     // ---- coalescing state (game main thread only) ------------------------------------------------
 
     private static readonly Dictionary<ulong, PendingHolder> Pending = new();
+    private static EmbeddableTweenScheduleHub ScheduleHub => EmbeddableTweenScheduleHub.Shared;
+    private static readonly Sts2HandSchedules Schedules = new(ScheduleHub);
 
     // Two separate scratch lists on purpose: the drain runs at IDLE and the abandon postfixes run mid-frame (an
     // _ExitTree can fire during a deferred flush), so sharing one buffer would risk them treading on each other.
@@ -181,6 +184,16 @@ internal static class Sts2HandHolderHooks
                 PatchScope(harmony, handType, "RefreshLayout");
                 PatchScope(harmony, holderType, "SetDefaultTargets");
 
+                try
+                {
+                    InstallScheduleHooks(harmony, holderType);
+                }
+                catch (Exception ex)
+                {
+                    logStream.Write(BridgeLogLevel.Warn, LogTarget,
+                        $"Hand-tween schedule hook failed: {ex.GetType().Name}: {ex.Message}");
+                }
+
                 // The three channels. Each one only notes WHICH channel was re-targeted; the values are read from
                 // the live fields at drain time so a batch that sets a channel twice still publishes once.
                 PatchPostfix(harmony, holderType, "SetTargetPosition", nameof(PositionPostfix));
@@ -220,8 +233,8 @@ internal static class Sts2HandHolderHooks
             logStream.Write(
                 BridgeLogLevel.Info,
                 LogTarget,
-                "Installed hand-tween hook; hand fan-out lerps now ship as declarative tween hints "
-                + "(SPIRECTL_SCENE_WATCH_HAND_TWEEN=0 restores per-frame streaming).");
+                "Installed hand-tween hook for hand fan-out hints and schedules "
+                + "(SPIRECTL_SCENE_WATCH_HAND_TWEEN=0 disables hints).");
         }
     }
 
@@ -240,6 +253,27 @@ internal static class Sts2HandHolderHooks
         var target = AccessTools.Method(declaring, method)
             ?? throw new MissingMethodException(declaring.FullName, method);
         harmony.Patch(target, postfix: new HarmonyMethod(HookMethod(postfix)));
+    }
+
+    private static void InstallScheduleHooks(Harmony harmony, Type holderType)
+    {
+        var position = ResolveApproachTaskMethod(holderType, "SetTargetPosition");
+        var angle = ResolveApproachTaskMethod(holderType, "SetTargetAngle");
+        var scale = ResolveApproachTaskMethod(holderType, "SetTargetScale");
+        PatchPostfix(harmony, typeof(Engine), nameof(Engine.SetTimeScale), nameof(TimeScalePostfix));
+        harmony.Patch(position, postfix: new HarmonyMethod(HookMethod(nameof(PositionApproachPostfix))));
+        harmony.Patch(angle, postfix: new HarmonyMethod(HookMethod(nameof(AngleApproachPostfix))));
+        harmony.Patch(scale, postfix: new HarmonyMethod(HookMethod(nameof(ScaleApproachPostfix))));
+    }
+
+    internal static MethodInfo ResolveApproachTaskMethod(Type holderType, string setter)
+    {
+        var target = AccessTools.Method(holderType, setter) ?? throw new MissingMethodException(holderType.FullName, setter);
+        return PatchProcessor.GetOriginalInstructions(target)
+            .Select(instruction => instruction.operand)
+            .OfType<MethodInfo>()
+            .Single(method => method.DeclaringType == holderType && !method.IsStatic && method.ReturnType == typeof(Task)
+                && method.GetParameters() is [{ ParameterType: var parameter }] && parameter == typeof(CancellationTokenSource));
     }
 
     private static MethodInfo HookMethod(string name) =>
@@ -315,65 +349,79 @@ internal static class Sts2HandHolderHooks
     private static void InstantScalePostfix(Node __instance)
         => NoteChannel(__instance, HandChannels.Scale, instant: true);
 
+    private static void PositionApproachPostfix(Node __instance, Task __result, CancellationTokenSource __0)
+        => NoteApproach(__instance, HandChannels.Position, new HandApproach(__result, __0));
+
+    private static void AngleApproachPostfix(Node __instance, Task __result, CancellationTokenSource __0)
+        => NoteApproach(__instance, HandChannels.Angle, new HandApproach(__result, __0));
+
+    private static void ScaleApproachPostfix(Node __instance, Task __result, CancellationTokenSource __0)
+        => NoteApproach(__instance, HandChannels.Scale, new HandApproach(__result, __0));
+
+    private static void NoteApproach(Node holder, HandChannels channel, HandApproach approach)
+    {
+        if (!InFanBatch || !ScheduleHub.HasSubscribers) return;
+        try
+        {
+            if (GetPending(holder) is { } entry) entry.SetApproach(channel, approach);
+        }
+        catch { /* Observation must never interrupt the game. */ }
+    }
+
     private static void NoteChannel(Node holder, HandChannels channel, bool instant = false)
     {
-        // Inert unless someone is listening AND the feature is on AND this is a hand fan-out. All plain
-        // volatile/bool/int reads on the disabled path.
-        //
-        // The fan-out scope stays FIRST and stays UNCOUNTED: these same three setters are the per-process-frame drag
-        // driver, so this branch is the designed common path and counting it would bury the buckets that matter
-        // under a per-frame number nobody can interpret. The remaining gates are then checked one at a time so each
-        // decline lands in its own bucket.
+        // The fan-out scope stays uncounted. An out-of-batch write can give the stream back ownership, but never
+        // starts another declarative animation.
         if (!InFanBatch)
         {
+            if (Schedules.HasLiveSchedules || (Pending.Count != 0 && ScheduleHub.HasSubscribers))
+            {
+                try { AbandonSchedule(holder.GetInstanceId()); }
+                catch { /* Observation must never interrupt the game. */ }
+            }
             return;
         }
 
-        if (!Embedding.EmbeddableAnimationHintHub.Shared.HasSubscribers)
+        var hintSubscribers = EmbeddableAnimationHintHub.Shared.HasSubscribers;
+        var hintEnabled = Sts2SceneWatchRuntimeSettings.HandTweenHints;
+        var routes = HandTweenRoutes.Publish(hintSubscribers, hintEnabled, EndpointResolver is not null,
+            ScheduleHub.HasSubscribers);
+        if (!routes.Hint)
         {
-            Counters.RecordEarlyOutNoSubscribers();
-            return;
+            if (!hintSubscribers) Counters.RecordEarlyOutNoSubscribers();
+            else if (!hintEnabled) Counters.RecordEarlyOutLeverOff();
+            else Counters.RecordEarlyOutNoResolver();
         }
 
-        if (!Sts2SceneWatchRuntimeSettings.HandTweenHints)
-        {
-            Counters.RecordEarlyOutLeverOff();
-            return;
-        }
-
-        if (EndpointResolver is null)
-        {
-            Counters.RecordEarlyOutNoResolver();
-            return;
-        }
+        if (!routes.Hint && !routes.Schedule) return;
 
         try
         {
-            if (holder is null || !GodotObject.IsInstanceValid(holder))
-            {
-                return;
-            }
-
-            var id = holder.GetInstanceId();
-            if (!Pending.TryGetValue(id, out var entry))
-            {
-                if (Pending.Count >= PendingCap)
-                {
-                    return; // fail open: this holder simply keeps streaming
-                }
-
-                Pending[id] = entry = new PendingHolder(holder);
-            }
+            if (GetPending(holder) is not { } entry) return;
 
             // Last instruction wins, per channel: a re-target adds the channel to the batch, an instant write takes
             // it back out (Sts2HandTweenMath). InstantPose is NOT symmetric and stays sticky — it says the holder's
             // live pose is this hint's real START, and that remains true for the rest of the batch however the
             // channel bits end up.
-            entry.Touched = instant
-                ? Sts2HandTweenMath.Teleport(entry.Touched, channel)
-                : Sts2HandTweenMath.Retarget(entry.Touched, channel);
-            entry.InstantPose |= instant;
-            entry.Cancelled = false;
+            if (routes.Hint)
+            {
+                entry.Hint = true;
+                entry.Touched = instant
+                    ? Sts2HandTweenMath.Teleport(entry.Touched, channel)
+                    : Sts2HandTweenMath.Retarget(entry.Touched, channel);
+                entry.InstantPose |= instant;
+                entry.Cancelled = false;
+            }
+
+            if (routes.Schedule)
+            {
+                entry.Schedule = true;
+                if (instant)
+                {
+                    entry.SetApproach(channel, default);
+                    entry.ScheduleInstantPose = true;
+                }
+            }
 
             ScheduleDrain();
         }
@@ -381,8 +429,18 @@ internal static class Sts2HandHolderHooks
         {
             // Telemetry must never disrupt the game — but a swallowed throw is exactly the failure that used to be
             // indistinguishable from "declined", so leave a count behind.
-            Counters.RecordPublishFailed();
+            if (routes.Hint) Counters.RecordPublishFailed();
         }
+    }
+
+    private static PendingHolder? GetPending(Node holder)
+    {
+        if (holder is null || !GodotObject.IsInstanceValid(holder)) return null;
+        var id = holder.GetInstanceId();
+        if (Pending.TryGetValue(id, out var entry)) return entry;
+        if (Pending.Count >= PendingCap) return null;
+        Pending[id] = entry = new PendingHolder(holder);
+        return entry;
     }
 
     // The game abandoned an in-flight approach on this holder (BeginDrag hands it to NCardPlay's per-frame driver;
@@ -391,10 +449,9 @@ internal static class Sts2HandHolderHooks
     // will never reach. Fail-open by construction: the worst case of an unnecessary cancel is today's streaming.
     private static void AbandonPostfix(Node __instance)
     {
-        if (WindowCanceller is not { } cancel)
-        {
-            return;
-        }
+        var cancel = WindowCanceller;
+        var routes = HandTweenRoutes.Abandon(cancel is not null, ScheduleHub.HasSubscribers);
+        if (!routes.Hint && !routes.Schedule && !Schedules.HasLiveSchedules) return;
 
         try
         {
@@ -404,13 +461,16 @@ internal static class Sts2HandHolderHooks
             }
 
             var id = __instance.GetInstanceId();
+            if (routes.Schedule || Schedules.HasLiveSchedules) AbandonSchedule(id);
+            if (!routes.Hint) return;
+
             Pending.Remove(id);
             AbandonScratch.Clear();
             AbandonScratch.Add(id);
-            cancel(AbandonScratch, false);
+            cancel!(AbandonScratch, false);
             if (Pending.Count < PendingCap || Pending.ContainsKey(id))
             {
-                Pending[id] = new PendingHolder(__instance) { Cancelled = true };
+                Pending[id] = new PendingHolder(__instance) { Hint = true, Cancelled = true };
                 ScheduleDrain();
             }
             AbandonScratch.Clear();
@@ -419,6 +479,23 @@ internal static class Sts2HandHolderHooks
         {
             // Telemetry must never disrupt the game.
         }
+    }
+
+    private static void AbandonSchedule(ulong id)
+    {
+        if (Pending.TryGetValue(id, out var entry)) entry.ClearSchedule();
+        Schedules.End(id, TweenEndReason.Killed);
+    }
+
+    private static void TimeScalePostfix(double __0)
+    {
+        if (__0 == 1 || (!Schedules.HasLiveSchedules && Pending.Count == 0)) return;
+        try
+        {
+            foreach (var entry in Pending.Values) entry.ClearSchedule();
+            Schedules.TimeScaleChanged(__0);
+        }
+        catch { /* Observation must never interrupt the game. */ }
     }
 
     // ---- deferred publish ------------------------------------------------------------------------
@@ -456,10 +533,15 @@ internal static class Sts2HandHolderHooks
             return;
         }
 
+        foreach (var (id, entry) in Pending)
+        {
+            if (entry.Schedule) PublishScheduleSafely(id, entry);
+        }
+
         CancelScratch.Clear();
         foreach (var (id, entry) in Pending)
         {
-            if (entry.Cancelled || !TryPublish(id, entry))
+            if (entry.Hint && (entry.Cancelled || !TryPublish(id, entry)))
             {
                 // No hint for this holder this batch — so it must NOT stay pinned by a window an EARLIER batch
                 // opened. This is the mid-flight re-target's failure branch and the reason the canceller is wired.
@@ -488,6 +570,91 @@ internal static class Sts2HandHolderHooks
         {
             Embedding.EmbeddableAnimationHintHub.Shared.Publish(hint);
         }
+    }
+
+    private static void PublishScheduleSafely(ulong id, PendingHolder entry)
+    {
+        try
+        {
+            var timeScale = Engine.TimeScale;
+            var holder = entry.Node;
+            if (timeScale != 1)
+            {
+                Schedules.TimeScaleChanged(timeScale);
+                return;
+            }
+
+            if (!ScheduleHub.HasSubscribers || !GodotObject.IsInstanceValid(holder) || !holder.IsInsideTree())
+            {
+                Schedules.End(id, TweenEndReason.Killed);
+                return;
+            }
+
+            var steps = new List<TweenScheduleStep>(3);
+            var approaches = new List<HandApproach>(3);
+            var frameSeconds = holder.GetProcessDeltaTime();
+            var instant = entry.ScheduleInstantPose;
+
+            if (entry.PositionApproach.IsRunning)
+            {
+                var from = holder.Get(PositionProp).AsVector2();
+                var to = holder.Get(TargetPositionProp).AsVector2();
+                var duration = Sts2HandTweenMath.PositionSettleMs(from.DistanceTo(to), frameSeconds);
+                if (duration > 0)
+                {
+                    steps.Add(Sts2HandSchedules.Step("position", TweenValueKind.Vector2, duration,
+                        [to.X, to.Y], instant ? [from.X, from.Y] : null, instant));
+                    approaches.Add(entry.PositionApproach);
+                }
+            }
+
+            if (entry.AngleApproach.IsRunning)
+            {
+                var from = holder.Get(RotationProp).AsSingle();
+                var targetDegrees = holder.Get(TargetAngleProp).AsSingle();
+                var duration = Sts2HandTweenMath.AngleSettleMs(
+                    Math.Abs(Mathf.RadToDeg(from) - targetDegrees), frameSeconds);
+                if (duration > 0)
+                {
+                    steps.Add(Sts2HandSchedules.Step("rotation", TweenValueKind.Float, duration,
+                        [Mathf.DegToRad(targetDegrees)], instant ? [from] : null, instant));
+                    approaches.Add(entry.AngleApproach);
+                }
+            }
+
+            if (entry.ScaleApproach.IsRunning)
+            {
+                var from = holder.Get(ScaleProp).AsVector2();
+                var to = holder.Get(TargetScaleProp).AsVector2();
+                var duration = Sts2HandTweenMath.ScaleSettleMs(Math.Abs(to.X - from.X), frameSeconds);
+                if (duration > 0)
+                {
+                    steps.Add(Sts2HandSchedules.Step("scale", TweenValueKind.Vector2, duration,
+                        [to.X, to.Y], instant ? [from.X, from.Y] : null, instant));
+                    approaches.Add(entry.ScaleApproach);
+                }
+            }
+
+            if (Schedules.Replace(id, Time.GetTicksUsec(), holder is Node2D, steps, timeScale) is { } tweenId)
+            {
+                var completion = Task.WhenAll(approaches.Select(approach => approach.Task!));
+                completion.ConfigureAwait(false).GetAwaiter().OnCompleted(() =>
+                {
+                    try { Callable.From(() => CompleteSchedule(id, tweenId, completion, approaches)).CallDeferred(); }
+                    catch { /* Observation must never interrupt the game. */ }
+                });
+            }
+        }
+        catch
+        {
+            Schedules.End(id, TweenEndReason.Killed);
+        }
+    }
+
+    private static void CompleteSchedule(ulong id, long tweenId, Task completion, List<HandApproach> approaches)
+    {
+        try { Schedules.Complete(id, tweenId, completion, approaches); }
+        catch { /* Observation must never interrupt the game. */ }
     }
 
     private static bool TryPublish(ulong id, PendingHolder entry)
@@ -683,6 +850,7 @@ internal static class Sts2HandHolderHooks
     {
         public Node Node { get; } = node;
 
+        public bool Hint { get; set; }
         public HandChannels Touched { get; set; } = HandChannels.None;
 
         public bool Cancelled { get; set; }
@@ -690,5 +858,27 @@ internal static class Sts2HandHolderHooks
         // Did this batch TELEPORT a channel rather than re-target it (SetAngleInstantly / SetScaleInstantly)? Then
         // the holder's live pose is the approach's real START and must be shipped as one — see TryPublish.
         public bool InstantPose { get; set; }
+
+        public bool Schedule { get; set; }
+        public bool ScheduleInstantPose { get; set; }
+        public HandApproach PositionApproach { get; private set; }
+        public HandApproach AngleApproach { get; private set; }
+        public HandApproach ScaleApproach { get; private set; }
+
+        public void SetApproach(HandChannels channel, HandApproach approach)
+        {
+            switch (channel)
+            {
+                case HandChannels.Position: PositionApproach = approach; break;
+                case HandChannels.Angle: AngleApproach = approach; break;
+                case HandChannels.Scale: ScaleApproach = approach; break;
+            }
+        }
+
+        public void ClearSchedule()
+        {
+            Schedule = ScheduleInstantPose = false;
+            PositionApproach = AngleApproach = ScaleApproach = default;
+        }
     }
 }

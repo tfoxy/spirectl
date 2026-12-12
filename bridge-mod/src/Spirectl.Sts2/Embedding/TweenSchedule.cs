@@ -21,6 +21,17 @@ public enum TweenEndReason { Finished, Killed, Stopped, Paused, Retimed }
 
 public readonly record struct TweenEnd(long TweenId, TweenEndReason Reason);
 
+internal static class TweenScheduleIds
+{
+    // Positive odd ids belong to recorded Tweens, positive even ids to hand approaches.
+    // Consumers can negate either partition for material announcements without aliasing a producer id.
+    private static long _recorded = -1;
+    private static long _hand;
+
+    internal static long NextRecorded() => Interlocked.Add(ref _recorded, 2);
+    internal static long NextHand() => Interlocked.Add(ref _hand, 2);
+}
+
 /// <summary>Main-thread, unbuffered fan-out. Subscription is the producer's allocation gate.</summary>
 public sealed class EmbeddableTweenScheduleHub
 {
@@ -95,7 +106,6 @@ internal sealed class TweenScheduleRegistry
 /// <summary>Godot-free schedule construction; groups include non-property tweeners.</summary>
 internal sealed class TweenScheduleRecord(ulong startedUsec)
 {
-    private static long _nextTweenId;
     internal sealed class Step
     {
         public string? Property;
@@ -184,7 +194,7 @@ internal sealed class TweenScheduleRecord(ulong startedUsec)
             group.Steps.Add(new TweenScheduleStep(property, step.To, step.From, start,
                 step.DurationMs, step.Trans, step.Ease, step.Relative, step.Kind));
         }
-        return groups.Select(pair => new TweenSchedule(Interlocked.Increment(ref _nextTweenId),
+        return groups.Select(pair => new TweenSchedule(TweenScheduleIds.NextRecorded(),
             pair.Key, StartedUsec, pair.Value.Node2D, Loops, pair.Value.Steps)).ToArray();
     }
 }

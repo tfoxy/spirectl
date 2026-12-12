@@ -1,9 +1,11 @@
+using Spirectl.Sts2.Embedding;
+
 namespace Spirectl.Sts2.Live;
 
-// HAND-LAYOUT LERP → DECLARATIVE HINT — the Godot-free half.
+// HAND-LAYOUT LERP → DECLARATIVE HINTS AND SCHEDULES — the Godot-free half.
 //
-// PURE and Godot-free (like Sts2CardFlightMath / Sts2CancelledTweenResync / Sts2TweenEndpointTuples) so the whole
-// settle-time algebra is unit-testable without the live host; the Godot-typed Harmony hook that reads the live
+// Godot-free so the routing, schedule lifecycle and settle-time algebra are unit-testable without the live host.
+// The Godot-typed Harmony hook that reads the live
 // holder (Sts2HandHolderHooks) stays in the live-host glob.
 //
 // THE MOTION THIS MODELS. A hand card holder is not driven by a Godot `Tween`: each of its three channels
@@ -27,6 +29,80 @@ internal enum HandChannels
     Position = 1,
     Angle = 2,
     Scale = 4,
+}
+
+internal readonly record struct HandTweenRoutes(bool Hint, bool Schedule)
+{
+    internal static HandTweenRoutes Publish(bool hintSubscribers, bool hintEnabled, bool hasResolver,
+        bool scheduleSubscribers) => new(hintSubscribers && hintEnabled && hasResolver, scheduleSubscribers);
+
+    // A suppression window can outlive the hint subscription that opened it.
+    internal static HandTweenRoutes Abandon(bool hasCanceller, bool scheduleSubscribers)
+        => new(hasCanceller, scheduleSubscribers);
+}
+
+internal readonly record struct HandApproach(Task? Task, CancellationTokenSource? Token)
+{
+    internal bool IsRunning => Task is { IsCompleted: false } && Token is not { IsCancellationRequested: true };
+}
+
+internal sealed class Sts2HandSchedules(EmbeddableTweenScheduleHub hub)
+{
+    private readonly Dictionary<ulong, long> _live = new();
+
+    internal bool HasLiveSchedules => _live.Count != 0;
+
+    internal static TweenScheduleStep Step(string property, TweenValueKind kind, double durationMs,
+        IReadOnlyList<double> to, IReadOnlyList<double>? from, bool instantPose)
+        // Godot's Tween.TransitionType.Expo (5) and Tween.EaseType.Out (1).
+        => new(property, to, instantPose ? from : null, 0, durationMs, 5, 1, false, kind);
+
+    internal long? Replace(ulong objectId, ulong startedUsec, bool isNode2D,
+        IReadOnlyList<TweenScheduleStep> steps, double timeScale)
+    {
+        TimeScaleChanged(timeScale);
+        if (timeScale != 1) return null;
+
+        if (!hub.HasSubscribers || steps.Count == 0)
+        {
+            End(objectId, TweenEndReason.Killed);
+            return null;
+        }
+
+        var previous = _live.GetValueOrDefault(objectId);
+        var id = TweenScheduleIds.NextHand();
+        _live[objectId] = id;
+        // Publish before cancelling the previous owner. An implicit start inherits its displayed pose, and the
+        // following cancel returns any channels the replacement omitted to the stream.
+        hub.Publish(new TweenSchedule(id, objectId, startedUsec, isNode2D, Loops: 1, steps));
+        if (previous != 0) hub.End(new TweenEnd(previous, TweenEndReason.Killed));
+        return id;
+    }
+
+    internal void Complete(ulong objectId, long id, Task completion, IReadOnlyList<HandApproach> approaches)
+    {
+        _ = completion.Exception;
+        // A superseded task can complete before the next begin. Preserve its displayed pose until the
+        // replacement or abandonment retires it.
+        if (_live.GetValueOrDefault(objectId) == id
+            && !approaches.Any(approach => approach.Token is { IsCancellationRequested: true }))
+        {
+            End(objectId, completion.IsCompletedSuccessfully ? TweenEndReason.Finished : TweenEndReason.Killed);
+        }
+    }
+
+    internal void End(ulong objectId, TweenEndReason reason)
+    {
+        if (_live.Remove(objectId, out var id)) hub.End(new TweenEnd(id, reason));
+    }
+
+    internal void TimeScaleChanged(double timeScale)
+    {
+        if (timeScale == 1 || _live.Count == 0) return;
+        var ids = _live.Values.ToArray();
+        _live.Clear();
+        foreach (var id in ids) hub.End(new TweenEnd(id, TweenEndReason.Retimed));
+    }
 }
 
 internal static class Sts2HandTweenMath
