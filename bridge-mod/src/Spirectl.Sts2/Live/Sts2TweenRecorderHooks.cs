@@ -17,7 +17,7 @@ internal static partial class Sts2TweenRecorderHooks
     // Independent, programmatically-toggled "lite hint" mode (env is a launch-time convenience for the
     // perf probe only; the real toggle is a facade subscription — see SetHintsEnabled). Enabled it does
     // strictly LESS than recording: it SKIPS the StackTrace trigger capture and all non-timing postfix
-    // work, keeping only TweenProperty capture, address resolution, and per-tweener/tween-level Trans/Ease.
+    // work, keeping the property and tween settings needed to deliver hints.
     public const string HintsEnvVar = "SPIRECTL_BRIDGE_TWEEN_HINTS";
     private const string LogTarget = "bridge.tween";
     private const string ProbeTarget = "bridge.tween.probe";
@@ -46,6 +46,8 @@ internal static partial class Sts2TweenRecorderHooks
     // One record per live Tween; per-tweener step records so From/SetTrans/... postfixes attribute back.
     private static readonly ConditionalWeakTable<Tween, TweenRecord> TweenRecords = new();
     private static readonly ConditionalWeakTable<PropertyTweener, StepRecord> StepRecords = new();
+    internal static Action<Action> DeferFinalizeCapture { get; set; } = static action => Callable.From(action).CallDeferred();
+    internal static Func<Tween, int> ReadLoopsLeft { get; set; } = static tween => tween.GetLoopsLeft();
 
     // Probe counters (always cheap; only touched on the enabled path).
     private static long _propertyCalls;
@@ -53,7 +55,7 @@ internal static partial class Sts2TweenRecorderHooks
 
     public static bool IsHintsEnabled => _hintsEnabled;
 
-    // Either mode drives the shared hook bodies (TweenProperty capture, address, Trans/Ease).
+    // Either mode drives the shared hook bodies.
     private static bool Active => IsEnabled || _hintsEnabled;
 
     public static long PropertyCallCount => Interlocked.Read(ref _propertyCalls);
@@ -79,6 +81,7 @@ internal static partial class Sts2TweenRecorderHooks
                 var harmony = new Harmony("spirectl.tween-recorder");
                 PatchPostfix(harmony, typeof(Tween), nameof(Tween.TweenProperty), nameof(TweenPropertyPostfix));
                 InstallRecordingTweenHooks(harmony);
+                PatchPostfix(harmony, typeof(Tween), nameof(Tween.SetLoops), nameof(SetLoopsPostfix));
                 PatchPostfix(harmony, typeof(Tween), nameof(Tween.SetTrans), nameof(TweenSetTransPostfix));
                 PatchPostfix(harmony, typeof(Tween), nameof(Tween.SetEase), nameof(TweenSetEasePostfix));
                 PatchPostfix(harmony, typeof(PropertyTweener), nameof(PropertyTweener.From), nameof(FromPostfix));
@@ -87,7 +90,7 @@ internal static partial class Sts2TweenRecorderHooks
                 InstallRecordingPropertyHooks(harmony);
                 // A killed/stopped tween must stop polluting the mirror (drop its hint, unfreeze its nodes).
                 PatchPostfix(harmony, typeof(Tween), nameof(Tween.Kill), nameof(KillPostfix));
-                PatchPostfix(harmony, typeof(Tween), nameof(Tween.Stop), nameof(KillPostfix));
+                PatchPostfix(harmony, typeof(Tween), nameof(Tween.Stop), nameof(StopPostfix));
             }
             catch (Exception ex)
             {
@@ -180,7 +183,7 @@ internal static partial class Sts2TweenRecorderHooks
         try
         {
             var record = GetOrCreateRecord(__instance);
-            var step = record.BeginStep("property");
+            var step = BeginCapturedStep(__instance, record, "property");
             CapturePropertyStep(step, property?.ToString(), finalVal, duration);
             // Implicit tween START: sample the property's CURRENT value NOW (registration time). The tween has not
             // stepped yet — the node still sits at its pre-tween value — so this is the true animation start. Explicit
@@ -232,6 +235,24 @@ internal static partial class Sts2TweenRecorderHooks
         catch
         {
             // A property with no getter / an exotic type: skip the implicit start, never disturb the game.
+        }
+    }
+
+    private static void SetLoopsPostfix(Tween __instance, int loops)
+    {
+        if (!Active)
+        {
+            return;
+        }
+
+        try
+        {
+            var record = GetOrCreateRecord(__instance);
+            record.Loops = loops;
+            record.LoopsSet = true;
+        }
+        catch
+        {
         }
     }
 
@@ -322,7 +343,12 @@ internal static partial class Sts2TweenRecorderHooks
     // ships (a fade-OUT that was superseded a frame later would otherwise replay in reverse on the shared node); or
     // (b) already finalized and mid-replay — tell the watcher to drop its suppression window and re-sync the target
     // nodes' live values, so an interrupted move/fade no longer freezes those nodes' stream for the full window.
-    private static void KillPostfix(Tween __instance)
+    private static void KillPostfix(Tween __instance) => CancelTween(__instance, skipEmpty: false);
+
+    // A stopped tween stays valid and can still receive its first step.
+    private static void StopPostfix(Tween __instance) => CancelTween(__instance, skipEmpty: true);
+
+    private static void CancelTween(Tween tween, bool skipEmpty)
     {
         if (!Active || !Sts2SceneWatchRuntimeSettings.CancelKilledTweens)
         {
@@ -331,7 +357,7 @@ internal static partial class Sts2TweenRecorderHooks
 
         try
         {
-            if (!TweenRecords.TryGetValue(__instance, out var record))
+            if (!TweenRecords.TryGetValue(tween, out var record) || (skipEmpty && record.Steps.Count == 0))
             {
                 return;
             }
@@ -402,11 +428,39 @@ internal static partial class Sts2TweenRecorderHooks
         CaptureTrigger(record);
 
         TweenRecords.Add(tween, record);
+        return record;
+    }
 
-        // A tween is built synchronously within its creating method; by the next idle frame the record
-        // is complete (every chained tweener has been appended). Finalize there — this captures looping and
-        // killed tweens too, which the `finished` signal would miss.
-        Callable.From(() =>
+    private static StepRecord BeginCapturedStep(Tween tween, TweenRecord record, string kind)
+    {
+        var step = record.BeginStep(kind);
+        if (record.Steps.Count != 1)
+        {
+            return step;
+        }
+
+        // The loop setting may change while capture is inactive. Read it once, before playback.
+        try
+        {
+            var loopsLeft = ReadLoopsLeft(tween);
+            if (loopsLeft is -1 or > 1)
+            {
+                record.Loops = loopsLeft == -1 ? 0 : loopsLeft;
+                record.LoopsSet = true;
+            }
+            else if (loopsLeft == 1)
+            {
+                record.Loops = 1;
+            }
+        }
+        catch
+        {
+            // Keep the captured loop settings if the live read fails.
+        }
+
+        // Tween settings can be captured frames before the first step. Once that step exists, defer
+        // finalization so subsequent steps appended in the same frame are part of the same record.
+        DeferFinalizeCapture(() =>
         {
             try
             {
@@ -415,9 +469,9 @@ internal static partial class Sts2TweenRecorderHooks
             catch
             {
             }
-        }).CallDeferred();
+        });
 
-        return record;
+        return step;
     }
 
     internal static void FinalizeCapture(TweenRecord record)
@@ -463,14 +517,13 @@ internal static partial class Sts2TweenRecorderHooks
         // two channels: a TRANSFORM endpoint (parallel position + scale + rotation) attached to that group's
         // longest-duration transform step, and an OPACITY endpoint (modulate alpha fade) attached to its
         // longest-duration alpha step — each hint's duration is what the client uses for that channel's CSS transition.
-        // Skip endpoints for recorded loops (a one-shot CSS transition can't loop). Every step when no resolver
-        // is wired — stays a plain timing hint. Best-effort: any failure drops only the endpoints, never the timing
-        // hint or the game.
+        // Looping tweens and tweens without a resolver keep plain timing hints. Endpoint resolution is best-effort:
+        // failures drop only the endpoints.
         Dictionary<StepRecord, IReadOnlyList<double>>? endTransformByAnchor = null;
         Dictionary<StepRecord, double>? endOpacityByAnchor = null;
         Dictionary<StepRecord, IReadOnlyList<double>>? startTransformByAnchor = null;
         Dictionary<StepRecord, double>? startOpacityByAnchor = null;
-        if (!record.HasRecordedLoops && EndpointResolver is { } resolve)
+        if (!record.IsLooping && EndpointResolver is { } resolve)
         {
             var byTarget = new Dictionary<ulong, List<StepRecord>>();
             foreach (var step in record.Steps)
@@ -928,12 +981,17 @@ internal static partial class Sts2TweenRecorderHooks
         public ulong TargetInstanceId;
         public string? DefaultTrans;
         public string? DefaultEase;
+        public bool LoopsSet;
+        public int Loops = 1;
         public bool Flushed;
-        // Set by KillPostfix when the tween is killed/stopped before its deferred Finalize runs: skip EmitHints so no
+        // Set when the tween is killed/stopped before its deferred Finalize runs: skip EmitHints so no
         // ghost/reverse hint ships (the JSONL WriteRecord still runs for catalog fidelity).
         public bool Cancelled;
         public bool AddressCaptured;
         public readonly List<StepRecord> Steps = new();
+
+        // Godot uses 0 for infinite loops and 1 for a single playback.
+        public bool IsLooping => LoopsSet && Loops != 1;
 
         public StepRecord BeginStep(string kind)
         {

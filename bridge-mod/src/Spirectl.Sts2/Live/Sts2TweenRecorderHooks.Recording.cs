@@ -61,7 +61,6 @@ internal static partial class Sts2TweenRecorderHooks
         PatchPostfix(harmony, typeof(Tween), nameof(Tween.TweenCallback), nameof(TweenCallbackPostfix));
         PatchPostfix(harmony, typeof(Tween), nameof(Tween.TweenMethod), nameof(TweenMethodPostfix));
         PatchPostfix(harmony, typeof(Tween), nameof(Tween.SetParallel), nameof(SetParallelPostfix));
-        PatchPostfix(harmony, typeof(Tween), nameof(Tween.SetLoops), nameof(SetLoopsPostfix));
         PatchPostfix(harmony, typeof(Tween), nameof(Tween.Parallel), nameof(ParallelPostfix));
         PatchPostfix(harmony, typeof(Tween), nameof(Tween.Chain), nameof(ChainPostfix));
     }
@@ -130,7 +129,7 @@ internal static partial class Sts2TweenRecorderHooks
         try
         {
             var record = GetOrCreateRecord(__instance);
-            var step = record.BeginStep("interval");
+            var step = BeginCapturedStep(__instance, record, "interval");
             step.DurationMs = time * 1000.0;
         }
         catch
@@ -148,7 +147,7 @@ internal static partial class Sts2TweenRecorderHooks
         try
         {
             var record = GetOrCreateRecord(__instance);
-            record.BeginStep("callback");
+            BeginCapturedStep(__instance, record, "callback");
         }
         catch
         {
@@ -165,7 +164,7 @@ internal static partial class Sts2TweenRecorderHooks
         try
         {
             var record = GetOrCreateRecord(__instance);
-            var step = record.BeginStep("method");
+            var step = BeginCapturedStep(__instance, record, "method");
             step.DurationMs = duration * 1000.0;
         }
         catch
@@ -185,22 +184,6 @@ internal static partial class Sts2TweenRecorderHooks
             var record = GetOrCreateRecord(__instance);
             record.DefaultParallel = parallel;
             record.PendingParallel = parallel;
-        }
-        catch
-        {
-        }
-    }
-
-    private static void SetLoopsPostfix(Tween __instance, int loops)
-    {
-        if (!_enabled)
-        {
-            return;
-        }
-
-        try
-        {
-            GetOrCreateRecord(__instance).Loops = loops;
         }
         catch
         {
@@ -408,9 +391,6 @@ internal static partial class Sts2TweenRecorderHooks
         public string? TriggerMethod;
         public bool DefaultParallel;
         public bool PendingParallel;
-        public int Loops;
-
-        public bool HasRecordedLoops => Loops != 0;
 
         partial void CaptureRecordingStepLayout(StepRecord step, string kind)
         {
@@ -446,7 +426,8 @@ internal static partial class Sts2TweenRecorderHooks
                 ["defaultParallel"] = DefaultParallel,
                 ["defaultTrans"] = DefaultTrans,
                 ["defaultEase"] = DefaultEase,
-                ["loops"] = Loops,
+                // Preserve the recorder's zero for an omitted SetLoops call.
+                ["loops"] = LoopsSet ? Loops : 0,
                 ["steps"] = steps,
             };
         }
@@ -515,7 +496,7 @@ internal static partial class Sts2TweenRecorderHooks
         }
     }
 #else
-    private const int HookCount = 8;
+    private const int HookCount = 9;
     private const string HookEnableInstructions = $"Enable hints with {HintsEnvVar}=1.";
 
     public static bool IsEnabled => false;
@@ -530,9 +511,5 @@ internal static partial class Sts2TweenRecorderHooks
 
     public static void Disable() { }
 
-    internal sealed partial class TweenRecord
-    {
-        public bool HasRecordedLoops => false;
-    }
 #endif
 }
