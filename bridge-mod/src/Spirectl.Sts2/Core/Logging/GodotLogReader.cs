@@ -2,7 +2,7 @@ using System.Text;
 
 namespace Spirectl.Sts2.Core.Logging;
 
-/// <summary>Reads a bounded append-only slice of a Godot log without requiring exclusive file access.</summary>
+/// <summary>Reads bounded slices from Godot log files and in-memory text.</summary>
 public sealed class GodotLogReader
 {
     public const int HardMaximumBytes = 64 * 1024;
@@ -12,7 +12,7 @@ public sealed class GodotLogReader
         try
         {
             var path = Path.GetFullPath(request.Path);
-            var maxBytes = Math.Clamp(request.MaxBytes <= 0 ? HardMaximumBytes : request.MaxBytes, 1, HardMaximumBytes);
+            var maxBytes = ClampMaxBytes(request.MaxBytes);
             var afterOffset = Math.Max(0, request.Checkpoint?.ByteOffset ?? request.AfterByteOffset);
             var info = new FileInfo(path);
             if (!info.Exists)
@@ -40,43 +40,68 @@ public sealed class GodotLogReader
                 }
             }
 
-            var content = bytes.AsSpan(0, read);
-            if (skippedPrefix)
-            {
-                var leadingContinuationBytes = SkipLeadingUtf8ContinuationBytes(content);
-                start += leadingContinuationBytes;
-                content = content[leadingContinuationBytes..];
-            }
-
-            var complete = CompleteUtf8Length(content);
-            var lastNewline = content[..complete].LastIndexOf((byte)'\n');
-            // Do not advance past a line a concurrent writer may still be appending. The next read repeats
-            // that tail once the writer commits its newline, which keeps an error block intact.
-            if (lastNewline < 0 && (read < available || content.Length == maxBytes))
-            {
-                // A line longer than the bounded slice must not permanently pin the cursor. Decode the valid
-                // prefix and advance; its continuation is less useful than a stalled diagnostics feed.
-                complete = content.Length;
-            }
-            else if (lastNewline != complete - 1)
-            {
-                complete = Math.Max(0, lastNewline + 1);
-            }
-
-            var truncated = skippedPrefix || available > read || complete != content.Length;
+            var (entries, nextOffset, truncated) = ParseSlice(
+                bytes.AsSpan(0, read), start, available, maxBytes, skippedPrefix, request.CheckpointMarker);
             return new GodotLogReadResult(
                 path,
-                ParseEntries(content[..complete], start, request.CheckpointMarker),
-                start + complete,
+                entries,
+                nextOffset,
                 Unavailable: false,
                 Rotated: rotated,
                 Truncated: truncated,
-                Checkpoint: GodotLogCheckpoint.From(info, start + complete));
+                Checkpoint: GodotLogCheckpoint.From(info, nextOffset));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             return GodotLogReadResult.ForUnavailable(request.Path, Math.Max(0, request.AfterByteOffset));
         }
+    }
+
+    /// <summary>Parses a bounded slice of log text with offsets measured in UTF-8 bytes.</summary>
+    public GodotLogReadResult ReadText(string label, string text, int maxBytes = HardMaximumBytes,
+        bool readTail = true, string? checkpointMarker = null)
+    {
+        maxBytes = ClampMaxBytes(maxBytes);
+        var bytes = Encoding.UTF8.GetBytes(text);
+        var skippedPrefix = readTail && bytes.Length > maxBytes;
+        var start = skippedPrefix ? bytes.Length - maxBytes : 0;
+        var available = bytes.Length - start;
+        var (entries, nextOffset, truncated) = ParseSlice(
+            bytes.AsSpan(start, Math.Min(available, maxBytes)), start, available, maxBytes, skippedPrefix, checkpointMarker);
+        return new GodotLogReadResult(label, entries, nextOffset, Unavailable: false, Rotated: false, Truncated: truncated);
+    }
+
+    private static int ClampMaxBytes(int maxBytes)
+        => Math.Clamp(maxBytes <= 0 ? HardMaximumBytes : maxBytes, 1, HardMaximumBytes);
+
+    private static (IReadOnlyList<GodotLogEntry> Entries, long NextOffset, bool Truncated) ParseSlice(
+        ReadOnlySpan<byte> content, long start, long available, int maxBytes, bool skippedPrefix, string? checkpointMarker)
+    {
+        var read = content.Length;
+        if (skippedPrefix)
+        {
+            var leadingContinuationBytes = SkipLeadingUtf8ContinuationBytes(content);
+            start += leadingContinuationBytes;
+            content = content[leadingContinuationBytes..];
+        }
+
+        var complete = CompleteUtf8Length(content);
+        var lastNewline = content[..complete].LastIndexOf((byte)'\n');
+        // Do not advance past a line a concurrent writer may still be appending. The next read repeats
+        // that tail once the writer commits its newline, which keeps an error block intact.
+        if (lastNewline < 0 && (read < available || content.Length == maxBytes))
+        {
+            // A line longer than the bounded slice must not permanently pin the cursor. Decode the valid
+            // prefix and advance; its continuation is less useful than a stalled diagnostics feed.
+            complete = content.Length;
+        }
+        else if (lastNewline != complete - 1)
+        {
+            complete = Math.Max(0, lastNewline + 1);
+        }
+
+        var truncated = skippedPrefix || available > read || complete != content.Length;
+        return (ParseEntries(content[..complete], start, checkpointMarker), start + complete, truncated);
     }
 
     private static IReadOnlyList<GodotLogEntry> ParseEntries(ReadOnlySpan<byte> bytes, long startOffset, string? checkpointMarker)

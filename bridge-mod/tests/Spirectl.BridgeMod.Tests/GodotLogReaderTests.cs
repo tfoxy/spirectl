@@ -8,17 +8,32 @@ public sealed class GodotLogReaderTests : IDisposable
 {
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "spirectl-godot-log-" + Guid.NewGuid());
 
-    [Fact]
-    public void GroupsMultilineErrorAndMarksCheckpointBoundary()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GroupsMultilineErrorAndMarksCheckpointBoundary(bool readText)
     {
-        Directory.CreateDirectory(_directory);
-        var path = Path.Combine(_directory, "godot.log");
-        File.WriteAllText(path, "attempt=7\nERROR: join failed\n  at connect()\nready\n");
-
-        var result = new GodotLogReader().Read(new GodotLogReadRequest(path, CheckpointMarker: "attempt="));
+        const string text = "attempt=7\nERROR: join failed\n  at connect()\nready\n";
+        var reader = new GodotLogReader();
+        GodotLogReadResult result;
+        if (readText)
+        {
+            result = reader.ReadText("host log", text, checkpointMarker: "attempt=");
+            Assert.Equal("host log", result.Path);
+            Assert.Null(result.Checkpoint);
+        }
+        else
+        {
+            Directory.CreateDirectory(_directory);
+            var path = Path.Combine(_directory, "godot.log");
+            File.WriteAllText(path, text);
+            result = reader.Read(new GodotLogReadRequest(path, CheckpointMarker: "attempt="));
+        }
 
         Assert.False(result.Unavailable);
+        Assert.False(result.Rotated);
         Assert.False(result.Truncated);
+        Assert.Equal(Encoding.UTF8.GetByteCount(text), result.NextByteOffset);
         Assert.Equal(3, result.Entries.Count);
         Assert.True(result.Entries[0].IsCheckpoint);
         Assert.True(result.Entries[1].IsError);
@@ -159,6 +174,42 @@ public sealed class GodotLogReaderTests : IDisposable
         Assert.True(result.Truncated);
         Assert.Contains(result.Entries, entry => entry.IsError && entry.Text == "ERROR late");
         Assert.Equal(new FileInfo(path).Length, result.NextByteOffset);
+    }
+
+    [Fact]
+    public void ReadTextDropsLeadingUtf8ContinuationBytesFromTheTail()
+    {
+        const string prefix = "prefix €";
+        const string tail = "ready\nERROR late\n";
+        var result = new GodotLogReader().ReadText("host log", prefix + tail, maxBytes: tail.Length + 2);
+
+        Assert.True(result.Truncated);
+        Assert.Equal(2, result.Entries.Count);
+        Assert.Equal("ready", result.Entries[0].Text);
+        Assert.Equal(Encoding.UTF8.GetByteCount(prefix), result.Entries[0].StartByteOffset);
+        Assert.Equal("ERROR late", result.Entries[1].Text);
+        Assert.Equal(Encoding.UTF8.GetByteCount(prefix + tail), result.NextByteOffset);
+    }
+
+    [Fact]
+    public void ReadTextKeepsOnlyCompleteLinesWhenTheByteLimitSplitsARune()
+    {
+        const string prefix = "ready\nERROR ";
+        var result = new GodotLogReader().ReadText("host log", prefix + "€\n", maxBytes: prefix.Length + 2, readTail: false);
+
+        Assert.True(result.Truncated);
+        Assert.Equal(new GodotLogEntry(0, 6, "ready", false, false), Assert.Single(result.Entries));
+        Assert.Equal(6, result.NextByteOffset);
+    }
+
+    [Fact]
+    public void ReadTextLeavesAnUnterminatedFinalLine()
+    {
+        var result = new GodotLogReader().ReadText("host log", "ready\nERROR unfinished");
+
+        Assert.True(result.Truncated);
+        Assert.Equal("ready", Assert.Single(result.Entries).Text);
+        Assert.Equal(6, result.NextByteOffset);
     }
 
     public void Dispose()
