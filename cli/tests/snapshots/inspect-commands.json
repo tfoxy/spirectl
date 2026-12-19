@@ -380,6 +380,17 @@
     },
     {
       "examples": [
+        "sts2 --instance qa --json dev autoslay start --seed QA123",
+        "sts2 --instance qa --json dev autoslay status",
+        "sts2 --instance qa --json dev autoslay stop"
+      ],
+      "name": "dev autoslay",
+      "readOnly": false,
+      "status": "implemented",
+      "summary": "Start, inspect or stop the game's AutoSlay bot in an isolated instance. The game exits at run end or on stop."
+    },
+    {
+      "examples": [
         "sts2 dev tutorials --disable"
       ],
       "name": "dev tutorials",

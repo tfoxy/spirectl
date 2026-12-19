@@ -291,6 +291,21 @@
       "summary": "Press a blocking modal’s own button; specify --button for multiple buttons."
     },
     {
+      "command": "dev autoslay",
+      "example": "sts2 --instance qa --json dev autoslay start --seed QA123",
+      "summary": "Start, inspect or stop the game's AutoSlay bot in an isolated instance. The game exits at run end or on stop."
+    },
+    {
+      "command": "dev autoslay",
+      "example": "sts2 --instance qa --json dev autoslay status",
+      "summary": "Start, inspect or stop the game's AutoSlay bot in an isolated instance. The game exits at run end or on stop."
+    },
+    {
+      "command": "dev autoslay",
+      "example": "sts2 --instance qa --json dev autoslay stop",
+      "summary": "Start, inspect or stop the game's AutoSlay bot in an isolated instance. The game exits at run end or on stop."
+    },
+    {
       "command": "dev tutorials",
       "example": "sts2 dev tutorials --disable",
       "summary": "Enable or disable tutorials, persisting the active profile through the game."

@@ -101,6 +101,7 @@ message ActionRequest {
     HealAction heal = 66;
     DismissModalAction dismiss_modal = 67;
     TutorialsAction tutorials = 68;
+    AutoSlayAction autoslay = 69;
   }
 }
 
@@ -529,6 +530,7 @@ message ActionResponse {
   MouseClickResult mouse_click = 7;
   TutorialsResult tutorials = 8;
   DismissModalResult dismiss_modal = 9;
+  AutoSlayResult autoslay = 10;
 }
 
 message ActionResponseV0 {
@@ -567,4 +569,32 @@ message TutorialsResult {
 message DismissModalResult {
   bool closed = 1;
   int64 waited_ms = 2;
+}
+
+// Bridge-only game bot control. Run metadata is absent before a bridge-started run.
+enum AutoSlayOperation {
+  AUTO_SLAY_OPERATION_UNSPECIFIED = 0;
+  AUTO_SLAY_OPERATION_START = 1;
+  AUTO_SLAY_OPERATION_STATUS = 2;
+  AUTO_SLAY_OPERATION_STOP = 3;
+}
+
+message AutoSlayAction {
+  AutoSlayOperation operation = 1;
+  optional string seed = 2;
+  optional string mode = 3;
+  optional string log_file = 4;
+  bool show_popups = 5;
+}
+
+message AutoSlayResult {
+  bool running = 1;
+  optional string seed = 2;
+  optional string mode = 3;
+  optional string log_file = 4;
+  optional int32 current_act_index = 5;
+  optional int32 act_floor = 6;
+  optional int32 total_floor = 7;
+  optional string room_type = 8;
+  optional string last_log_line = 9;
 }

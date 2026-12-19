@@ -14,6 +14,7 @@ struct StubDebugState {
     /// a running transition so quiescence waits have something to settle from.
     transition_samples: u64,
     tutorials_disabled: bool,
+    autoslay: proto::AutoSlayResult,
 }
 
 impl StubBridgeService {

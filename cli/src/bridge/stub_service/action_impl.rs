@@ -1240,6 +1240,93 @@ impl StubBridgeService {
                 "No blocking modal is visible in this mock scenario.",
                 &[],
             )),
+            Some(proto::action_request::Action::Autoslay(action)) => {
+                let mut state = self.debug_state.lock().expect("stub debug state lock");
+                let operation = proto::AutoSlayOperation::try_from(action.operation).ok();
+                let has_start_options = action.seed.is_some()
+                    || action.mode.is_some()
+                    || action.log_file.is_some()
+                    || action.show_popups;
+                if operation != Some(proto::AutoSlayOperation::Start) && has_start_options {
+                    Err(error(
+                        proto::BridgeErrorCode::InvalidAction,
+                        "autoslay options are only supported for start.",
+                        &[],
+                    ))
+                } else if [&action.seed, &action.mode, &action.log_file]
+                    .into_iter()
+                    .flatten()
+                    .any(|value| value.trim().is_empty())
+                {
+                    Err(error(
+                        proto::BridgeErrorCode::InvalidAction,
+                        "autoslay seed, mode and logFile must be non-empty when supplied.",
+                        &[],
+                    ))
+                } else if action.mode.as_deref().is_some_and(|mode| {
+                    !["standard", "blitz", "dread"]
+                        .iter()
+                        .any(|supported| mode.eq_ignore_ascii_case(supported))
+                }) {
+                    Err(error(
+                        proto::BridgeErrorCode::InvalidAction,
+                        "Unknown autoslay --run-mode. Expected standard, blitz or dread.",
+                        &[],
+                    ))
+                } else {
+                    let message = match operation {
+                        Some(proto::AutoSlayOperation::Start) if state.autoslay.running => {
+                            Err(error(
+                                proto::BridgeErrorCode::InvalidAction,
+                                "AutoSlay is already running.",
+                                &[],
+                            ))
+                        }
+                        Some(proto::AutoSlayOperation::Start)
+                            if scenario != MockScenario::MainMenu =>
+                        {
+                            Err(error(
+                                proto::BridgeErrorCode::InvalidAction,
+                                "autoslay start requires the main menu.",
+                                &[],
+                            ))
+                        }
+                        Some(proto::AutoSlayOperation::Start) => {
+                            state.autoslay = proto::AutoSlayResult {
+                                running: true,
+                                seed: action.seed.or_else(|| Some("MOCK-SEED".into())),
+                                mode: action.mode.or_else(|| Some("standard".into())),
+                                log_file: action
+                                    .log_file
+                                    .or_else(|| Some("mock-autoslay.log".into())),
+                                last_log_line: Some("Mock AutoSlay started.".into()),
+                                ..Default::default()
+                            };
+                            Ok("AutoSlay started. The game exits when the run ends.")
+                        }
+                        Some(proto::AutoSlayOperation::Status) => Ok("AutoSlay status."),
+                        Some(proto::AutoSlayOperation::Stop) if state.autoslay.running => {
+                            state.autoslay.running = false;
+                            Ok("AutoSlay stop requested. The game will quit.")
+                        }
+                        Some(proto::AutoSlayOperation::Stop) => Ok("AutoSlay is inactive."),
+                        _ => Err(error(
+                            proto::BridgeErrorCode::InvalidAction,
+                            "autoslay requires start, status or stop.",
+                            &[],
+                        )),
+                    };
+                    message.map(|message| {
+                        let mut response = action_response(
+                            &request.request_id,
+                            proto::ActionKind::Autoslay,
+                            message,
+                        );
+                        response.autoslay = Some(state.autoslay.clone());
+                        response
+                    })
+                }
+            }
             Some(proto::action_request::Action::Tutorials(tutorials)) => {
                 let mut state = self.debug_state.lock().expect("stub debug state lock");
                 let before = !state.tutorials_disabled;

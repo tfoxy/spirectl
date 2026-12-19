@@ -492,6 +492,7 @@ pub fn action_kind_name(value: proto::ActionKind) -> &'static str {
         proto::ActionKind::CloseInspectRelic => "close-inspect-relic",
         proto::ActionKind::DismissModal => "dismiss-modal",
         proto::ActionKind::Tutorials => "tutorials",
+        proto::ActionKind::Autoslay => "autoslay",
         proto::ActionKind::SelectHandCard => "select-hand-card",
         proto::ActionKind::DeselectHandCard => "deselect-hand-card",
         proto::ActionKind::ConfirmHandSelection => "confirm-hand-selection",

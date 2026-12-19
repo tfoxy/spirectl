@@ -11,7 +11,8 @@ public sealed class BlockingModalTests
     {
         Assert.Equal(75, (int)SemanticActionKind.DismissModal);
         Assert.Equal(76, (int)SemanticActionKind.Tutorials);
-        Assert.Equal(SemanticActionKind.Tutorials, Enum.GetValues<SemanticActionKind>()[^1]);
+        Assert.Equal(77, (int)SemanticActionKind.AutoSlay);
+        Assert.Equal(SemanticActionKind.AutoSlay, Enum.GetValues<SemanticActionKind>()[^1]);
     }
 
     [Fact]

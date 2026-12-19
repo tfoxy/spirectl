@@ -51,6 +51,61 @@ fn dev_tutorials_reports_setting_change_in_normal_mode() {
 }
 
 #[test]
+fn dev_autoslay_projects_mock_json_for_all_operations() {
+    let config = tempfile::NamedTempFile::new().unwrap();
+    fs::write(
+        config.path(),
+        "transport:\n  kind: mock\nusageTracking:\n  enabled: false\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let mut argv = vec![
+            "sts2",
+            "--config",
+            config.path().to_str().unwrap(),
+            "--json",
+            "dev",
+            "autoslay",
+        ];
+        argv.extend_from_slice(args);
+        let response = run_cli(Cli::parse_from(argv)).unwrap();
+        serde_json::from_str::<Value>(&response.stdout).unwrap()
+    };
+    let start = run(&[
+        "start",
+        "--seed",
+        "QA123",
+        "--run-mode",
+        "blitz",
+        "--log-file",
+        "/log",
+        "--show-popups",
+    ]);
+    assert_eq!(start["running"], true);
+    assert_eq!(start["seed"], "QA123");
+    assert_eq!(start["mode"], "blitz");
+    assert_eq!(start["logFile"], "/log");
+    assert_eq!(start["lastLogLine"], "Mock AutoSlay started.");
+    assert!(start["currentActIndex"].is_null());
+    let default_start = run(&["start"]);
+    assert_eq!(default_start["mode"], "standard");
+    assert!(default_start["logFile"].is_string());
+    let status = run(&["status"]);
+    assert_eq!(status["running"], false);
+    assert!(status["seed"].is_null());
+    assert!(status["mode"].is_null());
+    assert!(status["logFile"].is_null());
+    assert!(status["actFloor"].is_null());
+    assert!(status["totalFloor"].is_null());
+    assert!(status["roomType"].is_null());
+    assert!(status["lastLogLine"].is_null());
+    let stop = run(&["stop"]);
+    assert_eq!(stop["running"], false);
+    assert_eq!(stop["message"], "AutoSlay is inactive.");
+    assert!(Cli::try_parse_from(["sts2", "dev", "autoslay", "status", "--seed", "QA123"]).is_err());
+}
+
+#[test]
 fn rejects_removed_dev_mode() {
     let error = Cli::try_parse_from(["sts2", "--mode", "dev", "state"])
         .expect_err("dev must not remain a CLI mode");

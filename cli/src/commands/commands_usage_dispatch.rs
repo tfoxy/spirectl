@@ -45,6 +45,7 @@ pub(crate) fn canonical_usage_command(command: &Commands) -> &'static str {
             },
             DevSubcommand::Heal(_) => "dev heal",
             DevSubcommand::Tutorials(_) => "dev tutorials",
+            DevSubcommand::Autoslay(_) => "dev autoslay",
             DevSubcommand::Diagnostics(_) => "dev diagnostics",
             DevSubcommand::Assert(_) => "dev assert",
             DevSubcommand::Http(_) => "dev http",

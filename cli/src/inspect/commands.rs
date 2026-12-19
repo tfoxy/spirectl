@@ -331,6 +331,17 @@ pub(crate) const COMMANDS: &[CommandInfo] = &[
         ],
     },
     CommandInfo {
+        name: "dev autoslay",
+        summary: "Start, inspect or stop the game's AutoSlay bot in an isolated instance. The game exits at run end or on stop.",
+        status: "implemented",
+        read_only: false,
+        examples: &[
+            "sts2 --instance qa --json dev autoslay start --seed QA123",
+            "sts2 --instance qa --json dev autoslay status",
+            "sts2 --instance qa --json dev autoslay stop",
+        ],
+    },
+    CommandInfo {
         name: "dev tutorials",
         summary: "Enable or disable tutorials, persisting the active profile through the game.",
         status: "implemented",

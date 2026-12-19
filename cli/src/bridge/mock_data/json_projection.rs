@@ -233,7 +233,7 @@ pub(super) fn action_kind_descriptor_json(action: &proto::ActionDescriptor) -> V
         "dangerous": kind == proto::ActionKind::MouseClick,
         "modes": if kind == proto::ActionKind::MouseClick {
             vec!["dangerous"]
-        } else if kind == proto::ActionKind::Tutorials {
+        } else if matches!(kind, proto::ActionKind::Tutorials | proto::ActionKind::Autoslay) {
             vec!["dev"]
         } else {
             vec!["normal"]
@@ -247,7 +247,8 @@ pub(super) fn default_perspective_behavior_for_action(kind: proto::ActionKind) -
         proto::ActionKind::MouseClick => "dangerous-viewport",
         proto::ActionKind::Choose
         | proto::ActionKind::DismissModal
-        | proto::ActionKind::Tutorials => "local-only",
+        | proto::ActionKind::Tutorials
+        | proto::ActionKind::Autoslay => "local-only",
         proto::ActionKind::Ready
         | proto::ActionKind::Unready
         | proto::ActionKind::SelectCharacter
@@ -418,7 +419,9 @@ pub(super) fn screen_types_for_action(kind: proto::ActionKind) -> Vec<&'static s
         | proto::ActionKind::DiscardPotion
         | proto::ActionKind::InspectRelic
         | proto::ActionKind::CloseInspectRelic => vec!["run"],
-        proto::ActionKind::DismissModal | proto::ActionKind::Tutorials => vec!["any"],
+        proto::ActionKind::DismissModal
+        | proto::ActionKind::Tutorials
+        | proto::ActionKind::Autoslay => vec!["any"],
         proto::ActionKind::Choose => vec!["generic", "modded", "unmodeled-visible-choice"],
         proto::ActionKind::MouseClick => vec!["viewport"],
         // Dev-only host-side heal: works anywhere a run is active (in or out of combat).

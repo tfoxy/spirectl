@@ -1455,6 +1455,7 @@ public sealed partial class BridgeRuntimeProtocolAdapter(BridgeRuntime runtime, 
             ActionRequest.ActionOneofCase.ViewExhaustPile => NewSemantic(request.RequestId, perspective, SemanticActionKind.ViewExhaustPile, values: Values(("playerId", request.ViewExhaustPile.PlayerId))),
             ActionRequest.ActionOneofCase.InspectRelic => NewSemantic(request.RequestId, perspective, SemanticActionKind.InspectRelic, values: Values(("relicId", request.InspectRelic.RelicId), ("playerId", request.InspectRelic.PlayerId))),
             ActionRequest.ActionOneofCase.DismissModal => NewSemantic(request.RequestId, perspective, SemanticActionKind.DismissModal, values: Values(("modalId", request.DismissModal.ModalId), ("buttonId", request.DismissModal.ButtonId))),
+            ActionRequest.ActionOneofCase.Autoslay => NewSemantic(request.RequestId, perspective, SemanticActionKind.AutoSlay, values: AutoSlayValues(request.Autoslay)),
             ActionRequest.ActionOneofCase.Tutorials => NewSemantic(request.RequestId, perspective, SemanticActionKind.Tutorials, values: Values(("enabled", request.Tutorials.Enabled ? "true" : "false"))),
             ActionRequest.ActionOneofCase.CloseInspectRelic => NewSemantic(request.RequestId, perspective, SemanticActionKind.CloseInspectRelic, values: Values(("playerId", request.CloseInspectRelic.PlayerId))),
             ActionRequest.ActionOneofCase.SelectHandCard => NewSemantic(request.RequestId, perspective, SemanticActionKind.SelectHandCard, cardId: request.SelectHandCard.CardId, values: Values(("playerId", request.SelectHandCard.PlayerId))),
@@ -1542,6 +1543,8 @@ public sealed partial class BridgeRuntimeProtocolAdapter(BridgeRuntime runtime, 
                 Message = result.Message,
                 Tutorials = result.Kind == SemanticActionKind.Tutorials && result.Values is { } tutorialValues
                     ? new TutorialsResult { Before = bool.Parse(tutorialValues["before"]), After = bool.Parse(tutorialValues["after"]) } : null,
+                Autoslay = result.Kind == SemanticActionKind.AutoSlay && result.Values is { } autoSlayValues
+                    ? ToProtoAutoSlayResult(autoSlayValues) : null,
                 DismissModal = result.Kind == SemanticActionKind.DismissModal && result.Values is { } modalValues
                     ? new DismissModalResult
                     {
@@ -1557,6 +1560,39 @@ public sealed partial class BridgeRuntimeProtocolAdapter(BridgeRuntime runtime, 
                     } : null,
             }
         };
+    }
+
+    private static Dictionary<string, string> AutoSlayValues(AutoSlayAction action)
+    {
+        var values = new Dictionary<string, string>
+        {
+            ["operation"] = action.Operation switch
+            {
+                AutoSlayOperation.Start => "start",
+                AutoSlayOperation.Status => "status",
+                AutoSlayOperation.Stop => "stop",
+                _ => "invalid",
+            },
+            ["showPopups"] = action.ShowPopups.ToString(),
+        };
+        if (action.HasSeed) values["seed"] = action.Seed;
+        if (action.HasMode) values["mode"] = action.Mode;
+        if (action.HasLogFile) values["logFile"] = action.LogFile;
+        return values;
+    }
+
+    private static AutoSlayResult ToProtoAutoSlayResult(IReadOnlyDictionary<string, string> values)
+    {
+        var result = new AutoSlayResult { Running = bool.Parse(values["running"]) };
+        if (values.TryGetValue("seed", out var seed)) result.Seed = seed;
+        if (values.TryGetValue("mode", out var mode)) result.Mode = mode;
+        if (values.TryGetValue("logFile", out var logFile)) result.LogFile = logFile;
+        if (values.TryGetValue("currentActIndex", out var act)) result.CurrentActIndex = int.Parse(act, System.Globalization.CultureInfo.InvariantCulture);
+        if (values.TryGetValue("actFloor", out var actFloor)) result.ActFloor = int.Parse(actFloor, System.Globalization.CultureInfo.InvariantCulture);
+        if (values.TryGetValue("totalFloor", out var totalFloor)) result.TotalFloor = int.Parse(totalFloor, System.Globalization.CultureInfo.InvariantCulture);
+        if (values.TryGetValue("roomType", out var roomType)) result.RoomType = roomType;
+        if (values.TryGetValue("lastLogLine", out var line)) result.LastLogLine = line;
+        return result;
     }
 
     private static string? BlankToNull(string value) => string.IsNullOrWhiteSpace(value) ? null : value;

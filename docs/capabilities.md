@@ -65,6 +65,7 @@ What `spirectl` can do today, grouped by area. Each line points at the doc with 
 - A live debugger: one controller lease plus read-only observers, pause/resume/step, bounded event replay and follow,
   and `match` / `change` breakpoints.
 - `dev console` runs explicit in-game console commands; persisted-file commands require dangerous mode.
+- `dev autoslay start|status|stop` controls the game's single-player AutoSlay bot from an isolated instance, reports run progress and log path, and leaves the game's exit-on-completion behavior intact.
 - `dev scene tree|node|children|set-visible` for live scene diagnostics, with opt-in properties and computed transforms.
 - `dev http`, `dev http-wait`, `dev fetch` and `dev websocket` probes for validating a mod's own endpoints.
 

@@ -892,6 +892,7 @@ pub enum DevSubcommand {
     Heal(DevHealArgs),
     /// Persist tutorial settings for the active profile through the game.
     Tutorials(DevTutorialsArgs),
+    Autoslay(DevAutoSlayCommand),
     Diagnostics(DiagnosticsArgs),
     Assert(AssertArgs),
     Http(DevHttpArgs),
@@ -938,6 +939,41 @@ pub struct VisualPreflightArgs {
     pub interval_ms: u64,
     #[arg(long = "rpc-timeout-ms", default_value_t = 5_000)]
     pub rpc_timeout_ms: u64,
+}
+
+#[derive(Debug, Clone, Args)]
+#[command(
+    about = "Control the game's AutoSlay bot. Use an isolated --instance: start abandons saves, unlocks the active profile, enables FastMode and disables tutorials. The game quits at run end or on stop."
+)]
+pub struct DevAutoSlayCommand {
+    #[command(subcommand)]
+    pub command: DevAutoSlaySubcommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum DevAutoSlaySubcommand {
+    /// Start at the main menu. Dangerous to the active profile: abandons the current run, applies unlocks, enables FastMode and disables FTUEs. Use --instance. The game exits at run end.
+    Start(DevAutoSlayStartArgs),
+    /// Read the bot's current status and last non-empty log line.
+    Status,
+    /// Stop the bot; the game then quits.
+    Stop,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct DevAutoSlayStartArgs {
+    /// Run seed (random when omitted).
+    #[arg(long)]
+    pub seed: Option<String>,
+    /// AutoSlay mode: standard, blitz or dread (requires a game build with mode support).
+    #[arg(long)]
+    pub run_mode: Option<String>,
+    /// Log file path on the game host (overwritten if present). Defaults to an instance-owned log.
+    #[arg(long)]
+    pub log_file: Option<String>,
+    /// Show popups (requires a game build with popup support).
+    #[arg(long)]
+    pub show_popups: bool,
 }
 
 #[derive(Debug, Clone, Args)]

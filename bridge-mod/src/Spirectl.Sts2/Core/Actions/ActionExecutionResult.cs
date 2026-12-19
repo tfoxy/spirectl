@@ -126,6 +126,7 @@ public enum SemanticActionKind
     ControllerInput,
     DismissModal,
     Tutorials,
+    AutoSlay,
 }
 
 public enum MouseCoordinateSpaceKind

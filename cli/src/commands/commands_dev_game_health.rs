@@ -65,6 +65,56 @@ pub(crate) fn handle_dev(
                 context.json_output,
             )
         }
+        DevSubcommand::Autoslay(args) => {
+            use crate::DevAutoSlaySubcommand;
+            use bridge::proto::{AutoSlayAction, AutoSlayOperation};
+            let action = match args.command {
+                DevAutoSlaySubcommand::Start(args) => AutoSlayAction {
+                    operation: AutoSlayOperation::Start as i32,
+                    seed: args.seed,
+                    mode: args.run_mode,
+                    log_file: args.log_file,
+                    show_popups: args.show_popups,
+                },
+                DevAutoSlaySubcommand::Status => AutoSlayAction {
+                    operation: AutoSlayOperation::Status as i32,
+                    ..Default::default()
+                },
+                DevAutoSlaySubcommand::Stop => AutoSlayAction {
+                    operation: AutoSlayOperation::Stop as i32,
+                    ..Default::default()
+                },
+            };
+            let response = bridge_client(context)
+                .execute_action(bridge::proto::ActionRequest {
+                    request_id: "cli-dev-autoslay".to_string(),
+                    action: Some(bridge::proto::action_request::Action::Autoslay(action)),
+                    ..Default::default()
+                })
+                .map_err(AppError::bridge)?;
+            let result = response.autoslay.ok_or_else(|| {
+                AppError::bridge(bridge::proto::BridgeError {
+                    code: bridge::proto::BridgeErrorCode::RuntimeFailure as i32,
+                    message: "Bridge returned no AutoSlay result.".to_string(),
+                    ..Default::default()
+                })
+            })?;
+            render_value_success(
+                json!({
+                    "running": result.running,
+                    "seed": result.seed,
+                    "mode": result.mode,
+                    "logFile": result.log_file,
+                    "currentActIndex": result.current_act_index,
+                    "actFloor": result.act_floor,
+                    "totalFloor": result.total_floor,
+                    "roomType": result.room_type,
+                    "lastLogLine": result.last_log_line,
+                    "message": response.message,
+                }),
+                context.json_output,
+            )
+        }
         DevSubcommand::Heal(args) => {
             render_value_success(execute_dev_heal_json(args, context)?, context.json_output)
         }

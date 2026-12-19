@@ -866,6 +866,83 @@ Supported predicates are:
 
 `state` applies a default bounded live bridge RPC timeout and accepts `--rpc-timeout-ms` for one-shot overrides. `dev wait-for` returns a structured timeout error with the last observed value, and each poll's underlying `state` RPC is bounded by `--rpc-timeout-ms` and the remaining wait budget. YAML `dev.wait-for` steps accept the same value as `rpcTimeoutMs`. `dev assert` returns a structured failure payload when the predicate does not match. Missing-path failures now also include the resolved prefix, missing segment or index, and nearby keys or array bounds when available. These commands keep reliable nonzero exit codes for automation.
 
+### AutoSlay
+
+Start the game's built-in AutoSlay bot from the main menu of a running bridge-hosted game.
+It plays a single-player run automatically.
+
+```bash
+sts2 --instance qa --json dev autoslay start --seed QA123
+sts2 --instance qa --json dev autoslay status
+sts2 --instance qa --json dev autoslay stop
+```
+
+**Use an isolated instance (`--instance`).** Starting AutoSlay is dangerous to a real profile because
+it applies unlocks to the active profile, enables FastMode, disables first-time tutorials
+(FTUEs), and abandons the current saved run. The game exits when the run ends, on failure,
+or after `stop`. Save the returned log path before the bridge disconnects.
+
+Start accepts the following options.
+
+- `--seed <S>` selects the run seed. The game generates a random seed when omitted.
+- `--run-mode <M>` selects `standard`, `blitz`, or `dread` (default `standard`).
+  The global CLI `--mode` flag has its usual meaning.
+- `--log-file <P>` selects a file on the game host. Relative paths resolve from the
+  game's working directory and an existing file is overwritten. The default is a
+  unique file in the instance's user-data logs directory.
+- `--show-popups` requests visible popups.
+
+Supported game builds are v0.111.0 (seed and log file), v0.113.0 (also run mode),
+and v0.115.0 (also show popups). An unsupported option or a start outside the
+main menu returns an invalid-action error. A second start while AutoSlay is active
+also fails. If a blocking modal is visible, the error identifies it and gives
+dismissal guidance. The bridge can stop a bot it started.
+
+All three operations return the same JSON shape, with nullable fields for values
+that are unavailable. A successful start returns immediately after launching the bot.
+
+```json
+{
+  "running": true,
+  "seed": "QA123",
+  "mode": "standard",
+  "logFile": "/path/to/instance/logs/autoslay-example.log",
+  "currentActIndex": null,
+  "actFloor": null,
+  "totalFloor": null,
+  "roomType": null,
+  "lastLogLine": "Starting run with seed=QA123",
+  "message": "AutoSlay started. The game exits when the run ends."
+}
+```
+
+`status` reads the game's active flag, the bridge-started seed, mode and log path,
+the zero-based current act index, floors and room type when a run is present, and
+the last non-empty log line on request (null if the log is unreadable). `stop`
+requests cancellation, so the reported running flag may already be false while
+the game is shutting down. With no active bot, `stop` returns the inactive
+status. After game exit, inspect the log file directly. The final log line is
+`Run completed successfully with seed=…`
+or `Run failed with seed=…`. Cancellation via `stop` is logged as a failed run.
+
+For repeatable runs, use the same seed and profile state. The same seed produces
+the same map route and choices, but the room behind a `?` node can differ if
+the profile has changed between runs. The game presents rooms in a fixed order
+on a profile's first run. Start each run with a fresh or restored instance for
+a repeatable floor sequence.
+
+Run AutoSlay at 60 Hz or more. The bot waits about 10 seconds for the first room
+while asset preloading advances per frame. In one headless-compositor test at
+16 Hz, preloading took 21 seconds and the run failed with `Room type not assigned`.
+At 60 Hz, preloading took 5 seconds and the run completed. A full v0.115.0 Standard
+run in FastMode at 60 Hz took about 7–8 minutes on one machine (act 1 took about
+2.5 minutes). Actual times vary by machine and run.
+
+Workshop and other mods can change the run, including the choice of character.
+For a vanilla run, configure `game.modLoadout.enabled: [spirectlbridge]` and launch
+with `sts2 --instance qa game launch -- --force-steam off` to exclude Steam
+Workshop mods.
+
 ## External Runner Contract
 
 The current Playwright/Node foundation builds directly on the existing CLI contract rather than adding a second protocol.

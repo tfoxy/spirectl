@@ -83,6 +83,45 @@ public sealed partial class GrpcBridgeServiceTests
     }
 
     [Fact]
+    public void ExecuteAutoSlayMapsRequestAndRunStatus()
+    {
+        var handler = new FixedActionHandler(ActionExecutionResult.Success("autoslay", SemanticActionKind.AutoSlay, "Started.",
+            values: new Dictionary<string, string>
+            {
+                ["running"] = "true", ["seed"] = "QA123", ["mode"] = "blitz", ["logFile"] = "/log",
+                ["currentActIndex"] = "0", ["actFloor"] = "3", ["totalFloor"] = "3",
+                ["roomType"] = "Monster", ["lastLogLine"] = "Started.",
+            }));
+        var result = ModalActionService(handler).HandleExecuteAction(new ActionRequest
+        {
+            Autoslay = new AutoSlayAction
+            {
+                Operation = AutoSlayOperation.Start, Seed = "QA123", Mode = "blitz", LogFile = "/log", ShowPopups = true,
+            },
+        });
+
+        Assert.Equal(ActionKind.Autoslay, result.Success.Kind);
+        var request = handler.LastRequest!;
+        Assert.Equal(SemanticActionKind.AutoSlay, request.Kind);
+        Assert.Equal("start", request.Values!["operation"]);
+        Assert.Equal("QA123", request.Values["seed"]);
+        Assert.Equal("blitz", request.Values["mode"]);
+        Assert.Equal("/log", request.Values["logFile"]);
+        Assert.Equal("True", request.Values["showPopups"]);
+        var status = result.Success.Autoslay;
+        Assert.True(status.Running);
+        Assert.Equal("QA123", status.Seed);
+        Assert.Equal("blitz", status.Mode);
+        Assert.Equal("/log", status.LogFile);
+        Assert.True(status.HasCurrentActIndex);
+        Assert.Equal(0, status.CurrentActIndex);
+        Assert.Equal(3, status.ActFloor);
+        Assert.Equal(3, status.TotalFloor);
+        Assert.Equal("Monster", status.RoomType);
+        Assert.Equal("Started.", status.LastLogLine);
+    }
+
+    [Fact]
     public void BlockedActionPreservesModalReasonAndBlocker()
     {
         var handler = new FixedActionHandler(ActionExecutionResult.Failure(SemanticActionKind.EndTurn,

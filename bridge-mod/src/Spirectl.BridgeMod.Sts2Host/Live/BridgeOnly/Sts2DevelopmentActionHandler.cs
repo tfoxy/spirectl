@@ -39,6 +39,7 @@ namespace Spirectl.Sts2.Live;
 public sealed class Sts2DevelopmentActionHandler : IActionHandler
 {
     private readonly IActionHandler _reusable;
+    private readonly Sts2AutoSlayActionHandler _autoSlay = new();
 
     public Sts2DevelopmentActionHandler(IActionHandler reusable)
     {
@@ -63,6 +64,7 @@ public sealed class Sts2DevelopmentActionHandler : IActionHandler
             SemanticActionKind.DebugSpeedFast => ExecuteDebugSpeedFast(request),
             SemanticActionKind.Heal => ExecuteHeal(request),
             SemanticActionKind.Tutorials => ExecuteTutorials(request),
+            SemanticActionKind.AutoSlay => _autoSlay.Execute(request),
             _ => ActionExecutionResult.Failure(request.Kind, ActionFailureCode.InvalidAction, $"Unsupported development action '{request.Kind}'."),
         };
     // Survival cheat for the browser auto-player: +9999 Buffer (negate incoming hits) and +9999

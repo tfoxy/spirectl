@@ -695,6 +695,7 @@ public sealed partial class BridgeRuntimeProtocolAdapter
             SemanticActionKind.InspectRelic => Spirectl.Proto.V0.ActionKind.InspectRelic,
             SemanticActionKind.DismissModal => Spirectl.Proto.V0.ActionKind.DismissModal,
             SemanticActionKind.Tutorials => Spirectl.Proto.V0.ActionKind.Tutorials,
+            SemanticActionKind.AutoSlay => Spirectl.Proto.V0.ActionKind.Autoslay,
             SemanticActionKind.CloseInspectRelic => Spirectl.Proto.V0.ActionKind.CloseInspectRelic,
             SemanticActionKind.SelectHandCard => Spirectl.Proto.V0.ActionKind.SelectHandCard,
             SemanticActionKind.DeselectHandCard => Spirectl.Proto.V0.ActionKind.DeselectHandCard,

@@ -146,6 +146,7 @@ enum ActionKind {
   ACTION_KIND_HEAL = 57;
   ACTION_KIND_DISMISS_MODAL = 58;
   ACTION_KIND_TUTORIALS = 59;
+  ACTION_KIND_AUTOSLAY = 60;
 }
 
 enum ActionStatus {
