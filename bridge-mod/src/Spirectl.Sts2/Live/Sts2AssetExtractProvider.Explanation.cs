@@ -113,6 +113,7 @@ public sealed partial class Sts2AssetExtractProvider
                         instantiated,
                         plan,
                         LoadCombatBackgroundLayerScene,
+                        explicitSelection: false,
                         out _,
                         out var selectedLayers,
                         out composeNotes))

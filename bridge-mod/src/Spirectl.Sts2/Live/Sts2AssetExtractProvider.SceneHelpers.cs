@@ -1277,41 +1277,59 @@ public sealed partial class Sts2AssetExtractProvider
         Node root,
         out IReadOnlyList<string> notes,
         out string unsupportedLayerTypes)
+        => TryPrepareCombatBackgroundLayers<Node>(
+            root,
+            node => node.GetChildren(),
+            node => node is CanvasItem item ? item.Visible : null,
+            node => (node as CanvasItem)?.QueueRedraw(),
+            node => node is Sprite2D { Texture: not null } or TextureRect { Texture: not null }
+                || LooksLikeCombatBackgroundLayer(node),
+            out notes,
+            out unsupportedLayerTypes);
+
+    // The scene is detached during preparation. Propagate local visibility down the tree
+    // so hidden ancestor branches do not contribute to the visible layer count.
+    // A null local visibility identifies a non-CanvasItem node.
+    internal static bool TryPrepareCombatBackgroundLayers<TNode>(
+        TNode root,
+        Func<TNode, IEnumerable<TNode>> children,
+        Func<TNode, bool?> localVisibility,
+        Action<TNode> queueRedraw,
+        Func<TNode, bool> isLayer,
+        out IReadOnlyList<string> notes,
+        out string unsupportedLayerTypes)
+        where TNode : class
     {
         var supportedLayerCount = 0;
         var unsupported = new SortedSet<string>(StringComparer.Ordinal);
 
-        foreach (var node in EnumerateNodes(root))
+        void Prepare(TNode node, bool ancestorsVisible)
         {
-            if (ReferenceEquals(node, root))
+            var visible = localVisibility(node);
+            var effectivelyVisible = ancestorsVisible && visible != false;
+            if (visible.HasValue)
             {
-                continue;
+                queueRedraw(node);
+                if (effectivelyVisible && isLayer(node))
+                {
+                    supportedLayerCount += 1;
+                }
             }
-
-            if (node is CanvasItem canvasItem)
-            {
-                canvasItem.Visible = true;
-                canvasItem.QueueRedraw();
-                if (node is Sprite2D sprite && sprite.Texture is not null)
-                {
-                    supportedLayerCount += 1;
-                }
-                else if (node is TextureRect textureRect && textureRect.Texture is not null)
-                {
-                    supportedLayerCount += 1;
-                }
-                else if (LooksLikeCombatBackgroundLayer(node))
-                {
-                    supportedLayerCount += 1;
-                }
-
-                continue;
-            }
-
-            if (LooksLikeCombatBackgroundLayer(node))
+            else if (isLayer(node))
             {
                 unsupported.Add(node.GetType().Name);
             }
+
+            foreach (var child in children(node))
+            {
+                Prepare(child, effectivelyVisible);
+            }
+        }
+
+        var rootVisible = localVisibility(root) != false;
+        foreach (var child in children(root))
+        {
+            Prepare(child, rootVisible);
         }
 
         unsupportedLayerTypes = string.Join(", ", unsupported);
@@ -1351,6 +1369,7 @@ public sealed partial class Sts2AssetExtractProvider
         Node root,
         CombatBackgroundCompositionPlan plan,
         Func<string, PackedScene?> loadLayerScene,
+        bool explicitSelection,
         out int composedLayerCount,
         out IReadOnlyList<AssetCompositionSelectedLayerSnapshot> selectedLayers,
         out IReadOnlyList<string> notes)
@@ -1413,11 +1432,18 @@ public sealed partial class Sts2AssetExtractProvider
                 continue;
             }
 
-            if (layer is CanvasItem canvasItem)
-            {
-                canvasItem.Visible = true;
-                canvasItem.QueueRedraw();
-            }
+            PrepareCombatBackgroundSelectedLayer(
+                placeholder,
+                layer,
+                explicitSelection,
+                node =>
+                {
+                    if (node is CanvasItem canvasItem)
+                    {
+                        canvasItem.Visible = true;
+                    }
+                },
+                node => (node as CanvasItem)?.QueueRedraw());
 
             var textureRefs = CollectTextureReferences(layer);
             var bounds = TryFindAuthoredBounds(layer, out var authoredBounds)
@@ -1457,6 +1483,22 @@ public sealed partial class Sts2AssetExtractProvider
         selectedLayers = selectedLayerList;
         notes = noteList;
         return true;
+    }
+
+    internal static void PrepareCombatBackgroundSelectedLayer<TNode>(
+        TNode placeholder,
+        TNode layer,
+        bool explicitSelection,
+        Action<TNode> showCanvasItem,
+        Action<TNode> queueRedraw)
+    {
+        if (explicitSelection)
+        {
+            showCanvasItem(placeholder);
+            showCanvasItem(layer);
+        }
+
+        queueRedraw(layer);
     }
 
     private static IReadOnlyList<string> StabilizeCombatBackgroundAliasPreview(Node root)

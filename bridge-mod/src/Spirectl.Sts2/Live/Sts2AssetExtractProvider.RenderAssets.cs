@@ -3427,6 +3427,7 @@ public sealed partial class Sts2AssetExtractProvider
                 instantiated,
                 compositionPlan,
                 loadLayerScene,
+                layerSelection.IsExplicit,
                 out _,
                 out _,
                 out compositionNotes);
