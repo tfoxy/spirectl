@@ -1,4 +1,3 @@
-#if STS2_API_V113
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Random;
@@ -17,7 +16,7 @@ internal static class Sts2AutoSlayCombatChoices
         TargetType.AnyAlly => players.Where(player => !ReferenceEquals(player, local) && isAlive(player)),
         TargetType.AnyPlayer => players.Where(isAlive),
         TargetType.AnyEnemy => hittableEnemies.Where(isAlive),
-        _ => new T?[] { null },
+        _ => [null],
     };
 
     internal static T? PickPlayable<T>(IEnumerable<T> choices, ISet<T> attempted, Func<T, bool> canPlay, Rng random)
@@ -27,4 +26,3 @@ internal static class Sts2AutoSlayCombatChoices
         return candidates.Length == 0 ? null : candidates[random.NextInt(candidates.Length)];
     }
 }
-#endif

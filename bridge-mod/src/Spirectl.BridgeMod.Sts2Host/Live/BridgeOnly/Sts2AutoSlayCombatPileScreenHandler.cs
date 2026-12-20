@@ -1,4 +1,3 @@
-#if STS2_API_V113
 using System.Reflection;
 using MegaCrit.Sts2.Core.AutoSlay;
 using MegaCrit.Sts2.Core.AutoSlay.Handlers;
@@ -53,4 +52,3 @@ internal sealed class Sts2AutoSlayCombatPileScreenHandler(FieldInfo selectedCard
         AutoSlayLog.ExitScreen(nameof(NCombatPileCardSelectScreen));
     }
 }
-#endif

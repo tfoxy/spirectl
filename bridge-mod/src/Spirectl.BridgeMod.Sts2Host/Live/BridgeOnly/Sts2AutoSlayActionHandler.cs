@@ -6,6 +6,12 @@ using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Logging;
+using MegaCrit.Sts2.Core.Nodes;
+#if STS2_API_V111
+using MegaCrit.Sts2.Core.Nodes.Events.Custom;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Nodes.Screens.Map;
+#endif
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using Spirectl.Sts2.Core.Actions;
@@ -25,11 +31,28 @@ internal sealed class Sts2AutoSlayActionHandler
     private bool _stopRequested;
     private string? _outcome;
 
+#if STS2_API_V111
+    internal const int V111FirstUnsupportedFloor = 49;
+
+    private static readonly Lazy<bool> CurrentRunSupported = new(() =>
+    {
+        try
+        {
+            Sts2AutoSlayCoopHooks.ResolveTargets();
+            return true;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    });
+#endif
+
     internal static bool SupportsCurrentRun =>
-#if STS2_API_V113
-        true;
+#if STS2_API_V111
+        CurrentRunSupported.Value;
 #else
-        false;
+        true;
 #endif
 
     public ActionExecutionResult Execute(SemanticActionRequest request)
@@ -62,27 +85,39 @@ internal sealed class Sts2AutoSlayActionHandler
                         return ActionExecutionResult.Failure(request.Kind, refusal.Code, refusal.Message);
                     if (AutoSlayer.IsActive || _bot is not null)
                         return Invalid(request, "AutoSlay is already running or the game is shutting down.");
+#if STS2_API_V111
+                    var soloAttachment = run is not null && RunManager.Instance.IsSingleplayerOrFakeMultiplayer;
+                    if (ValidateV111AttachmentFloor(request, soloAttachment, soloAttachment ? run!.TotalFloor : null,
+                        soloAttachment ? run!.CurrentRoom?.RoomType : null,
+                        static () => NMapScreen.Instance?.IsTraveling == true) is { } floorRefusal)
+                        return floorRefusal;
+#endif
                     var screenError = ValidateStartScreen(currentRun ? null : new Sts2ScreenLocator().Locate(), Sts2BlockingModalResolver.ResolveLive()?.State, currentRun);
                     if (screenError is not null)
                         return Invalid(request, screenError);
-#if STS2_API_V113
                     var player = run is null ? null : LocalContext.GetMe(run.Players);
+                    string? observedMode = null;
                     if (run is not null)
                     {
+#if STS2_API_V111
+                        if (ValidateV111Attachment(request, soloAttachment,
+                            run.CurrentRoom, run.BaseRoom, static () =>
+                                NEventRoom.Instance?.CustomEventNode is NFakeMerchant { Inventory.IsOpen: true }) is { } roomRefusal)
+                            return roomRefusal;
+#endif
                         if (ValidateCurrentCombatRoom(run.CurrentRoom is CombatRoom { IsPreFinished: true }, CombatManager.Instance.IsInProgress) is { } combatRefusal)
                             return Invalid(request, combatRefusal);
                         if (player is null)
                             return Invalid(request, "autoslay --current-run requires a local player.");
-                        mode = run.GameMode.ToString().ToLowerInvariant();
+                        observedMode = run.GameMode.ToString().ToLowerInvariant();
                         seed ??= run.Rng.StringSeed;
                     }
-#endif
                     var start = ResolveStart();
                     seed ??= SeedHelper.GetRandomSeed();
                     logFile = logFile is null
                         ? ProjectSettings.GlobalizePath($"user://logs/autoslay-{Guid.NewGuid():N}.log")
                         : Path.GetFullPath(logFile);
-                    var args = BuildStartArguments(start, seed, mode, logFile, showPopups);
+                    var args = BuildStartArguments(start, seed, mode, logFile, showPopups, observedMode);
                     if (args.Error is not null)
                         return Invalid(request, args.Error);
                     Directory.CreateDirectory(Path.GetDirectoryName(logFile)!);
@@ -95,30 +130,21 @@ internal sealed class Sts2AutoSlayActionHandler
                     {
                         Log.Warn($"spirectl: AutoSlay enchant screen override unavailable: {ex.Message}");
                     }
-#if STS2_API_V113
-                    if (currentRun)
-                        Sts2AutoSlayCoopHooks.Attach(bot, seed, player!.NetId, OnAttachedQuit);
-#endif
-                    _bot = bot;
-                    _seed = seed;
-                    _mode = mode ?? "standard";
-                    _logFile = logFile;
-                    _currentRun = currentRun;
-                    _stopRequested = false;
-                    _outcome = null;
-                    _localPlayerId = null;
-#if STS2_API_V113
-                    if (player is not null) _localPlayerId = Sts2CombatIds.PlayerId(player);
-#endif
+                    TrackBot(bot, seed, observedMode ?? mode ?? "standard", logFile, currentRun,
+                        player is null ? null : Sts2CombatIds.PlayerId(player));
                     try
                     {
-                        start.Invoke(bot, args.Arguments);
+                        if (currentRun)
+#if STS2_API_V111
+                            Sts2AutoSlayCoopHooks.Attach(bot, run!, seed, player!.NetId, OnAttachedQuit, TryStopV111Attachment);
+#else
+                            Sts2AutoSlayCoopHooks.Attach(bot, run!, seed, player!.NetId, OnAttachedQuit);
+#endif
+                        InvokeStart(start, bot, args.Arguments!, currentRun);
                     }
                     catch
                     {
-#if STS2_API_V113
-                        if (currentRun) Sts2AutoSlayCoopHooks.Detach();
-#endif
+                        if (currentRun) Sts2AutoSlayCoopHooks.Detach(bot);
                         _bot = null;
                         throw;
                     }
@@ -182,6 +208,31 @@ internal sealed class Sts2AutoSlayActionHandler
             ? "autoslay --current-run cannot attach to a combat room whose fight has ended; attach during the fight or after entering the next room."
             : null;
 
+#if STS2_API_V111
+    internal static ActionExecutionResult? ValidateV111AttachmentFloor(SemanticActionRequest request, bool solo,
+        int? currentRunFloor, RoomType? currentRoomType, Func<bool> isMapTraveling)
+    {
+        if (!solo) return null;
+        if (currentRunFloor >= V111FirstUnsupportedFloor)
+            return Invalid(request, $"autoslay --current-run cannot attach to a solo run at or beyond total floor {V111FirstUnsupportedFloor} on v0.111.0. Continue the run manually.");
+        if (currentRunFloor == V111FirstUnsupportedFloor - 1
+            && (currentRoomType is null or RoomType.Unassigned || isMapTraveling()))
+            return Invalid(request, $"autoslay --current-run cannot attach to a solo run while changing rooms at total floor {currentRunFloor} on v0.111.0. Wait for the next room to load. Continue the run manually if it reaches total floor {V111FirstUnsupportedFloor}.");
+        return null;
+    }
+
+    internal static ActionExecutionResult? ValidateV111Attachment(SemanticActionRequest request, bool solo,
+        AbstractRoom? currentRoom, AbstractRoom? baseRoom, Func<bool> isFakeMerchantInventoryOpen)
+    {
+        if (!solo) return null;
+        if (baseRoom is EventRoom && currentRoom is CombatRoom { ShouldResumeParentEventAfterCombat: true })
+            return Invalid(request, "autoslay --current-run cannot attach during a solo fight that returns to its event on v0.111.0. Finish the fight, return to the event, and retry.");
+        if (currentRoom is EventRoom && isFakeMerchantInventoryOpen())
+            return Invalid(request, "autoslay --current-run cannot attach while the Fake Merchant inventory is open in a solo run on v0.111.0. Close the inventory and retry.");
+        return null;
+    }
+#endif
+
     internal static string? ValidateStartScreen(ScreenLocatorResult? screen, StateBlockingModalSnapshot? modal, bool currentRun = false)
     {
         if (modal is not null)
@@ -214,13 +265,14 @@ internal sealed class Sts2AutoSlayActionHandler
     }
 
     internal static (object?[]? Arguments, string? Error) BuildStartArguments(
-        MethodInfo start, string seed, string? mode, string logFile, bool showPopups)
+        MethodInfo start, string seed, string? mode, string logFile, bool showPopups, string? observedMode = null)
     {
         var count = start.GetParameters().Length;
         if (mode is not null && count < 3)
             return (null, "This game build does not support autoslay --run-mode.");
         if (showPopups && count < 4)
             return (null, "This game build does not support autoslay --show-popups.");
+        mode ??= count >= 3 ? observedMode : null;
         if (mode is not null && !new[] { "standard", "blitz", "dread" }.Contains(mode, StringComparer.OrdinalIgnoreCase))
             return (null, "Unknown autoslay --run-mode. Expected standard, blitz or dread.");
 
@@ -231,6 +283,39 @@ internal sealed class Sts2AutoSlayActionHandler
             4 => ([seed, mode, logFile, showPopups], null),
             _ => (null, "Unsupported AutoSlay Start signature in this game build."),
         };
+    }
+
+    private static void InvokeStart(MethodInfo start, AutoSlayer bot, object?[] args, bool currentRun)
+    {
+#if STS2_API_V111
+        if (currentRun)
+        {
+            var game = NGame.Instance ?? throw new NotSupportedException("AutoSlay attach requires an initialized game.");
+            var seedOverride = game.DebugSeedOverride;
+            try
+            {
+                Sts2AutoSlayCoopHooks.RunAttachSetup(bot, () => start.Invoke(bot, args));
+            }
+            finally
+            {
+                game.DebugSeedOverride = seedOverride;
+            }
+            return;
+        }
+#endif
+        start.Invoke(bot, args);
+    }
+
+    internal void TrackBot(AutoSlayer bot, string seed, string mode, string logFile, bool currentRun, string? localPlayerId)
+    {
+        _bot = bot;
+        _seed = seed;
+        _mode = mode;
+        _logFile = logFile;
+        _currentRun = currentRun;
+        _stopRequested = false;
+        _outcome = null;
+        _localPlayerId = localPlayerId;
     }
 
     private ActionExecutionResult Status(SemanticActionRequest request, string message)
@@ -266,7 +351,17 @@ internal sealed class Sts2AutoSlayActionHandler
         return ActionExecutionResult.Success(request.RequestId, request.Kind, message, values: values);
     }
 
-    private void OnAttachedQuit()
+#if STS2_API_V111
+    internal bool TryStopV111Attachment(AutoSlayer bot)
+    {
+        if (!_currentRun || !ReferenceEquals(_bot, bot) || _stopRequested) return false;
+        _stopRequested = true;
+        bot.Stop();
+        return true;
+    }
+#endif
+
+    internal void OnAttachedQuit()
     {
         _outcome = ReadOutcome(_logFile!, _stopRequested);
         _bot = null;

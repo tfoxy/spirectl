@@ -1,4 +1,3 @@
-#if STS2_API_V113
 using Godot;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Players;
@@ -33,7 +32,9 @@ internal sealed class Sts2AutoSlayEventSignals : IDisposable
         Sts2AutoSlayCoopHooks.EventOptionsAdded += OnOptionsAdded;
         _run.RoomEntered += Wake;
         _run.RoomExited += Wake;
+#if STS2_API_V113
         _run.OnIsChangingRoomsModified += Wake;
+#endif
         _combat.CombatBegan += OnCombatBegan;
         _combat.CombatEnded += OnCombatEnded;
         ActiveScreenContext.Instance.Updated += Wake;
@@ -70,7 +71,9 @@ internal sealed class Sts2AutoSlayEventSignals : IDisposable
         Sts2AutoSlayCoopHooks.EventOptionsAdded -= OnOptionsAdded;
         _run.RoomEntered -= Wake;
         _run.RoomExited -= Wake;
+#if STS2_API_V113
         _run.OnIsChangingRoomsModified -= Wake;
+#endif
         _combat.CombatBegan -= OnCombatBegan;
         _combat.CombatEnded -= OnCombatEnded;
         ActiveScreenContext.Instance.Updated -= Wake;
@@ -78,4 +81,3 @@ internal sealed class Sts2AutoSlayEventSignals : IDisposable
         if (GodotObject.IsInstanceValid(_map)) _map!.Opened -= Wake;
     }
 }
-#endif

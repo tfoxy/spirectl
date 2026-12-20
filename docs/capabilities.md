@@ -66,7 +66,7 @@ What `spirectl` can do today, grouped by area. Each line points at the doc with 
   and `match` / `change` breakpoints.
 - `dev console` runs explicit in-game console commands; persisted-file commands require dangerous mode.
 - `dev autoslay start|status|stop` controls the game's AutoSlay bot from an isolated instance and reports run
-  progress, local player and log path. Fresh starts exit the game at completion. On v0.113.0 and v0.115.0,
+  progress, local player and log path. Fresh starts exit the game at completion. On v0.111.0, v0.113.0 and v0.115.0,
   `start --current-run` attaches to an existing single-player or co-op run and leaves the game open. For co-op QA,
   attach a bot on each peer for synchronized local-player combat, room choices and progression through the run.
   See [AutoSlay](cli.md#autoslay) for usage and limits.

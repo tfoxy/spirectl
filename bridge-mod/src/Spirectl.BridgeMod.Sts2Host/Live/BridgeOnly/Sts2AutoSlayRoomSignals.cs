@@ -1,9 +1,6 @@
-#if STS2_API_V113
 using Godot;
-using MegaCrit.Sts2.Core.AutoSlay.Helpers;
 using MegaCrit.Sts2.Core.Entities.TreasureRelicPicking;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
-using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic;
@@ -59,16 +56,14 @@ internal sealed class Sts2AutoSlayRoomSignals : IDisposable
         if (collection == _collection) Wake();
     }
 
+#if STS2_API_V111
+    private void OnRelicsAwarded(List<RelicPickingResult> _) => Wake();
+#else
     private void OnRelicsAwarded(List<RelicPickingResult> _, bool __) => Wake();
+#endif
 
-    internal static async Task NextFrameAsync(CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        var game = NGame.Instance ?? throw new InvalidOperationException("AutoSlay requires the game scene.");
-        await game.ToSignal(game.GetTree(), SceneTree.SignalName.ProcessFrame);
-        ct.ThrowIfCancellationRequested();
-        Watchdog.Current?.Reset("Co-op room activity");
-    }
+    internal static Task NextFrameAsync(CancellationToken ct) =>
+        Sts2AutoSlayCombatSignals.NextFrameAsync(ct, "Co-op room activity");
 
     public void Dispose()
     {
@@ -87,4 +82,3 @@ internal sealed class Sts2AutoSlayRoomSignals : IDisposable
         }
     }
 }
-#endif

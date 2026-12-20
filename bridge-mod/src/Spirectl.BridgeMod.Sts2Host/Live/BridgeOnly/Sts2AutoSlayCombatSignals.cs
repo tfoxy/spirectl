@@ -1,6 +1,9 @@
-#if STS2_API_V113
 using Godot;
+#if STS2_API_V111
+using MegaCrit.Sts2.Core.AutoSlay;
+#else
 using MegaCrit.Sts2.Core.AutoSlay.Helpers;
+#endif
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Nodes;
@@ -85,13 +88,17 @@ internal sealed class Sts2AutoSlayCombatSignals : IDisposable
         Wake();
     }
 
-    internal static async Task NextFrameAsync(CancellationToken ct)
+    internal static async Task NextFrameAsync(CancellationToken ct, string activity = "Co-op combat activity")
     {
         ct.ThrowIfCancellationRequested();
         var game = NGame.Instance ?? throw new InvalidOperationException("AutoSlay requires the game scene.");
         await game.ToSignal(game.GetTree(), SceneTree.SignalName.ProcessFrame);
         ct.ThrowIfCancellationRequested();
-        Watchdog.Current?.Reset("Co-op combat activity");
+#if STS2_API_V111
+        AutoSlayer.CurrentWatchdog?.Reset(activity);
+#else
+        Watchdog.Current?.Reset(activity);
+#endif
     }
 
     public void Dispose()
@@ -115,4 +122,3 @@ internal sealed class Sts2AutoSlayCombatSignals : IDisposable
         _hand.ChildExitingTree -= OnHandChildExited;
     }
 }
-#endif

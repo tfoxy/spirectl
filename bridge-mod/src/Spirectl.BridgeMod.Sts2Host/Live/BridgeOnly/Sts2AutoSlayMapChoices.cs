@@ -1,4 +1,3 @@
-#if STS2_API_V113
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Random;
 
@@ -21,4 +20,3 @@ internal sealed class Sts2AutoSlayMapChoices
         return reachable.Contains(choice) ? choice : null;
     }
 }
-#endif

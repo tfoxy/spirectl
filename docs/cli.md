@@ -895,11 +895,10 @@ Start accepts the following options.
 - `--current-run` attaches to a run in progress, leaving the game open when the bot finishes or stops.
   The bot uses the existing run's game mode, so this flag conflicts with `--run-mode`.
 
-Supported game builds are v0.111.0 (seed and log file), v0.113.0 (also run mode),
-and v0.115.0 (also show popups). Attachment is supported on v0.113.0 and v0.115.0.
-On v0.111.0, `--current-run` returns a structured not-implemented error even when
-no run is active. The CLI checks the deployed bridge's advertised attachment
-support before starting the bot. Redeploy older bridges that omit this capability.
+Attachment is supported on v0.111.0, v0.113.0 and v0.115.0. For fresh starts,
+v0.111.0 accepts seed and log file, v0.113.0 adds run mode, and v0.115.0 adds
+show popups. The CLI checks the deployed bridge's advertised attachment support
+before starting the bot. Redeploy older bridges that omit this capability.
 A fresh start outside the main menu or an attachment without a run in progress returns
 an invalid-action error. Attachment is refused while a completed combat room is still current,
 including its rewards screen or map. Attach during the fight or after entering the next room.
@@ -914,12 +913,19 @@ sts2 --instance qa-host --json dev autoslay start --current-run
 sts2 --instance qa-client --json dev autoslay start --current-run
 ```
 
-Attachment keeps the existing run and skips the launcher's profile unlocks. FastMode
-and tutorial settings still change. In co-op, every peer runs actions in the game's normal
-interactive mode until all players have an attached bot, then switches to AutoSlay's faster
-execution at the same point of the shared action queue; when any bot stops, every peer
-switches back. Bots announce themselves with the networked `spirectl-autoslay-sync` console
-command, which the bridge registers on every peer, so all peers need the bridge.
+Attachment keeps the existing run and skips the launcher's profile unlocks. It sets
+FastMode to Fast on all three builds and also changes tutorial settings on v0.113.0
+and v0.115.0. In co-op, peers switch to AutoSlay's faster execution when every player's
+bot attachment has been announced in the shared action queue. Peers return to interactive
+execution when a detach announcement runs. The bridge registers the networked
+`spirectl-autoslay-sync` console command on every peer, so all peers need the bridge.
+
+On v0.111.0, these announcements apply to one combat and are sent during player play.
+Attached bots announce again each fight. Stopping a bot takes effect locally at once.
+The shared mode returns to interactive execution when the detach announcement runs
+during player play or when combat ends, whichever comes first. Loading, rewards, and
+events outside combat use interactive execution.
+
 Each co-op bot controls its local player, making card
 plays, potion uses, end-turn requests, combat self-buffs, purchases and card selections
 through the game's synchronized paths. Rewards, shops, rest sites and individual events
@@ -931,11 +937,31 @@ require targeting another player (Mend).
 Each bot progresses as soon as its player can act. Co-op attachments allow at least ten
 minutes for individual waits and up to four hours for the run. The stock 30-second stall
 watchdog still detects local stalls while allowing the game's waits for other players.
+On v0.111.0, pending peer signals remain cancellable after the individual task deadline,
+within the existing room and run limits.
 Use `status` and `stop` separately on each instance. An attached bot finishing or stopping
 leaves its game open and does not stop the other peer's bot.
 
 Single-player and fake-multiplayer attachments keep the stock card selector and combat
-loop. Fresh starts continue to use the stock single-player launcher and auto-selection.
+loop. On v0.111.0, these attachments keep the stock wait deadlines and allow stopping
+while a game signal is pending. A v0.111.0 solo attachment returns `invalid_action`
+during a fight that returns to its parent event or while the Fake Merchant inventory
+is open. Finish the fight and return to the event, or close the inventory, then retry.
+
+On v0.111.0, a single-player or fake-multiplayer attachment can play total floor 48
+and finish a victory there. If the bot reaches the map on floor 48, it stops before
+choosing another room and leaves the run open for manual play. If a pending map
+transition has already reached floor 49 or later, the bot stops as the transition
+finishes. Starting an attachment at total floor 49 or later returns `invalid_action`.
+At floor 48, starting an attachment during map travel or before the room is ready
+also returns `invalid_action`.
+
+On v0.111.0, open random transform previews stop cycling when a solo bot attaches or
+when all co-op bots synchronize. New previews omit random card changes while the solo
+attachment is active or the co-op bots are synchronized. Fixed transform previews,
+card selection and confirmation still work.
+
+Fresh starts continue to use the stock single-player launcher and auto-selection.
 When the enchant screen is shown (co-op attach, or a screen already open at attach),
 the bot fills the selection up to the screen's limit, including screens that allow zero picks.
 
@@ -970,11 +996,12 @@ bot completes cleanup, after which another start is accepted. `currentRun`
 identifies the attachment mode, `supportsCurrentRun` reports whether the game build
 supports attachment (null from an older bridge), `localPlayerId` identifies the local player as in
 `state.run`, and `outcome` reports `completed` or `failed` from the attached bot's
-final log verdict, or `stopped` when cancellation was requested via `stop`
-(null until cleanup finishes). With no active bot, `stop` returns the inactive
-status. After game exit, inspect the log file directly. The final log line is
+final log verdict, or `stopped` when cancellation was requested via `stop` or the
+v0.111.0 solo map limit (null until cleanup finishes). With no active bot, `stop`
+returns the inactive status. After game exit, inspect the log file directly. Look for
 `Run completed successfully with seed=…`
-or `Run failed with seed=…`. Cancellation via `stop` is logged as a failed run.
+or `Run failed with seed=…`. A failure entry can be followed by a stack trace. The game
+logs both kinds of cancellation as a failed run.
 
 For repeatable fresh single-player runs, use the same seed and profile state. The same seed produces
 the same map route and choices, but the room behind a `?` node can differ if

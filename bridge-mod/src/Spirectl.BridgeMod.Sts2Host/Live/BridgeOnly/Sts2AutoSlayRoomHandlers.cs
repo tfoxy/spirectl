@@ -1,4 +1,3 @@
-#if STS2_API_V113
 using Godot;
 using MegaCrit.Sts2.Core.AutoSlay;
 using MegaCrit.Sts2.Core.AutoSlay.Helpers;
@@ -9,11 +8,17 @@ using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 using MegaCrit.Sts2.Core.Nodes.RestSite;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
+#if STS2_API_V111
+using MegaCrit.Sts2.Core.Nodes.Screens.Map;
+#endif
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic;
 using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Runs;
+#if STS2_API_V111
+using Spirectl.Sts2.Live.GameApi;
+#endif
 
 namespace Spirectl.Sts2.Live;
 
@@ -29,16 +34,40 @@ internal sealed class Sts2AutoSlayRoomHandlers(
     internal static bool CanPickRelics(bool visible, int activeCount, int displayedCount, bool voted) =>
         visible && activeCount > 0 && activeCount == displayedCount && !voted;
 
+#if STS2_API_V111
+    internal static bool HasLeftTreasure(Task relicPicking, bool travelMapOpen) =>
+        relicPicking.IsCompletedSuccessfully && travelMapOpen;
+
+    internal static T? PickVisibleRelic<T>(IEnumerable<T> holders, int activeCount, bool visible, bool voted,
+        Func<T, bool> isDisplayed, Func<T, bool> isEnabled, Rng random) where T : class
+    {
+        if (!visible || voted || activeCount == 0) return null;
+
+        var displayed = holders.Where(isDisplayed).ToArray();
+        if (!CanPickRelics(visible, activeCount, displayed.Length, voted)) return null;
+
+        var choices = displayed.Where(isEnabled).ToArray();
+        return choices.Length > 0 ? random.NextItem(choices) : null;
+    }
+#endif
+
     internal async Task ShopAsync(Rng random, CancellationToken ct)
     {
+#if STS2_API_V111
+        var room = await WaitHelper.ForNode<NMerchantRoom>(((SceneTree)Engine.GetMainLoop()).Root,
+            "/root/Game/RootSceneContainer/Run/RoomContainer/MerchantRoom", ct);
+        var inventory = GameApiMerchant.LocalInventory(room)
+            ?? throw new InvalidOperationException("AutoSlay merchant room requires a local inventory.");
+#else
         await WaitHelper.Until(() => NMerchantRoom.Instance?.Visible == true, ct, timeoutMessage: "Merchant room not found");
         var room = NMerchantRoom.Instance!;
+        var merchant = RunManager.Instance.MerchantSynchronizer;
+#endif
         using var signals = new Sts2AutoSlayRoomSignals(room.ProceedButton);
         await drainOverlays(ct, true);
         ct.ThrowIfCancellationRequested();
         room.OpenInventory();
 
-        var merchant = RunManager.Instance.MerchantSynchronizer;
         HashSet<MerchantEntry> failedEntries = [];
         for (var attempt = 0; attempt < 50; attempt++)
         {
@@ -51,7 +80,11 @@ internal sealed class Sts2AutoSlayRoomHandlers(
 
             var entry = random.NextItem(choices);
             AutoSlayLog.Action($"Buying local merchant entry {entry.GetType().Name} (cost: {entry.Cost})");
+#if STS2_API_V111
+            var purchase = entry.OnTryPurchaseWrapper(inventory);
+#else
             var purchase = merchant.PurchaseLocalEntry(entry);
+#endif
             await drainUntil(purchase, ct);
             if (await purchase) failedEntries.Clear();
             else failedEntries.Add(entry);
@@ -59,7 +92,16 @@ internal sealed class Sts2AutoSlayRoomHandlers(
             await drainOverlays(ct, true);
         }
 
+#if STS2_API_V111
+        if (room.Inventory.IsOpen)
+        {
+            var back = UiHelper.FindFirst<NBackButton>(room.Inventory)
+                ?? throw new InvalidOperationException("AutoSlay merchant inventory has no back button.");
+            await UiHelper.Click(back);
+        }
+#else
         if (room.Inventory.IsOpen) room.Inventory.Close();
+#endif
         await ProceedAsync(room.ProceedButton, signals, ct);
     }
 
@@ -94,6 +136,22 @@ internal sealed class Sts2AutoSlayRoomHandlers(
                 continue;
             }
 
+#if STS2_API_V111
+            if (sync.CurrentRelics is { Count: > 0 } current)
+            {
+                var holder = PickVisibleRelic(UiHelper.FindAll<NTreasureRoomRelicHolder>(collection),
+                    current.Count, collection.IsVisibleInTree(), sync.GetPlayerVote(player).voteReceived,
+                    h => h.IsVisibleInTree() && h.Index >= 0 && h.Index < current.Count
+                        && ReferenceEquals(h.Relic?.Model, current[h.Index]),
+                    h => h.IsEnabled, random);
+                if (holder is not null)
+                {
+                    AutoSlayLog.Action($"Picking local relic at index {holder.Index}");
+                    sync.PickRelicLocally(holder.Index);
+                }
+            }
+            await WaitHelper.ForTask(Task.WhenAny(changed, finished), ct);
+#else
             if (sync.CurrentRelics is { Count: > 0 } current
                 && CanPickRelics(collection.IsVisibleInTree(), current.Count, collection.HoldersInUse.Count,
                     sync.GetPlayerVote(player).voteReceived))
@@ -109,8 +167,12 @@ internal sealed class Sts2AutoSlayRoomHandlers(
 
             // The collection signals readiness again after the remaining holders are ready for a new round.
             await drainUntil(Task.WhenAny(changed, finished), ct);
+#endif
             await Sts2AutoSlayRoomSignals.NextFrameAsync(ct);
         }
+#if STS2_API_V111
+        if (HasLeftTreasure(finished, NMapScreen.Instance is { IsOpen: true, IsTravelEnabled: true })) return;
+#endif
         await finished;
         await ProceedAsync(room.ProceedButton, signals, ct);
     }
@@ -183,10 +245,13 @@ internal sealed class Sts2AutoSlayRoomHandlers(
             }
             else
             {
+#if STS2_API_V111
+                await WaitHelper.ForTask(changed, ct);
+#else
                 await drainUntil(changed, ct);
+#endif
             }
             await Sts2AutoSlayRoomSignals.NextFrameAsync(ct);
         }
     }
 }
-#endif

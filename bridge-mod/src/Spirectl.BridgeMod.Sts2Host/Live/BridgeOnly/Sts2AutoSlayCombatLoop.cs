@@ -1,4 +1,3 @@
-#if STS2_API_V113
 using MegaCrit.Sts2.Core.AutoSlay;
 using MegaCrit.Sts2.Core.AutoSlay.Helpers;
 using MegaCrit.Sts2.Core.Combat;
@@ -94,7 +93,7 @@ internal sealed class Sts2AutoSlayCombatLoop(
 
             if (lastBuffedTurn != currentTurn && _buffs.TryPeek(out var buff))
             {
-                if (await SubmitAsync<ConsoleCmdGameAction>(() => ApplyPower(buff.Power, buff.Amount), ct))
+                if (await SubmitPowerAsync(buff.Power, buff.Amount, ct))
                 {
                     _buffs.Dequeue();
                     if (_buffs.Count == 0) lastBuffedTurn = currentTurn;
@@ -113,15 +112,19 @@ internal sealed class Sts2AutoSlayCombatLoop(
         }
     }
 
-    private bool ApplyPower(string power, int amount)
+    private Task<bool> SubmitPowerAsync(string power, int amount, CancellationToken ct)
     {
         var creatures = _combat.DebugOnlyGetState()!.Creatures;
         var index = Array.IndexOf(creatures.ToArray(), player.Creature);
         if (index < 0) throw new InvalidOperationException("Local player is missing from the combat creature list.");
-        AutoSlayLog.Action($"Applying co-op power {power} to {player.NetId}");
-        var result = _console.ProcessCommand(FormattableString.Invariant($"power {power} {amount} {index}"));
-        if (!result.success) throw new InvalidOperationException(result.msg);
-        return true;
+        var command = FormattableString.Invariant($"power {power} {amount} {index}");
+        return SubmitAsync<ConsoleCmdGameAction>(() =>
+        {
+            AutoSlayLog.Action($"Applying co-op power {power} to {player.NetId}");
+            var result = _console.ProcessCommand(command);
+            if (!result.success) throw new InvalidOperationException(result.msg);
+            return true;
+        }, ct, command);
     }
 
     private IEnumerable<Creature?> Targets(TargetType type)
@@ -198,13 +201,19 @@ internal sealed class Sts2AutoSlayCombatLoop(
         return true;
     }
 
-    private async Task<bool> SubmitAsync<TAction>(Func<bool> submit, CancellationToken ct) where TAction : GameAction
+    internal static bool MatchesSubmission<TAction>(GameAction action, ulong ownerId, string? expectedCommand)
+        where TAction : GameAction =>
+        action is TAction && action.OwnerId == ownerId
+        && (expectedCommand is null || action is ConsoleCmdGameAction consoleAction && consoleAction.Cmd == expectedCommand);
+
+    private async Task<bool> SubmitAsync<TAction>(Func<bool> submit, CancellationToken ct, string? expectedCommand = null)
+        where TAction : GameAction
     {
         var queue = _run.ActionQueueSet;
         var captured = new TaskCompletionSource<GameAction>(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnEnqueued(GameAction action)
         {
-            if (action is TAction && action.OwnerId == player.NetId) captured.TrySetResult(action);
+            if (MatchesSubmission<TAction>(action, player.NetId, expectedCommand)) captured.TrySetResult(action);
         }
 
         queue.ActionEnqueued += OnEnqueued;
@@ -243,4 +252,3 @@ internal sealed class Sts2AutoSlayCombatLoop(
         }
     }
 }
-#endif
