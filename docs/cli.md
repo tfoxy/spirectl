@@ -1927,7 +1927,20 @@ For scene commands, assembly lookup is optional and only used to enrich attached
 
 When you have authoritative local install roots, keep them in `sts2.local.yaml` instead of checking personal paths into `sts2.config.yaml` or pointing the CLI at copied sibling `libs/` folders by default.
 
-The managed metadata catalog cache uses the resolved `toolchain.sharedCacheDir`, which defaults outside the repository on normal user machines. If you point `toolchain.sharedCacheDir` at a repo-local path for tests or diagnostics, keep that path ignored. The helper writes entries below `metadata-catalog/declarations/` and `metadata-catalog/references/` and uses short-lived dot-prefixed `.tmp` files for atomic replacement.
+The managed metadata catalog cache uses the resolved `toolchain.sharedCacheDir`, which defaults outside the repository on normal user machines. If you point it at a repo-local path for tests or diagnostics, keep that path ignored. The helper writes plain JSON declaration manifests and gzip-compressed `.json.gz` declaration assembly entries and reference graphs. It uses short-lived dot-prefixed `.tmp` files for atomic replacement. Legacy plain `.json` entries may be rebuilt in the new format.
+
+#### Metadata cache cleanup
+
+`toolchain.metadataCacheMaxMiB` sets the cache limit as a positive integer in MiB and defaults to `1024`. After a successful `code locate`, `describe`, `decompile`, `refs`, `derived`, `hooks`, or `hook-info`, the CLI tries to trim the cache to this limit. It counts on-disk file lengths, including legacy entries and manifests, and removes the oldest modified files first. Paths break timestamp ties. Trimming is best effort and leaves the code command's output and status intact.
+
+```bash
+sts2 --json cache clean --dry-run
+sts2 cache clean
+```
+
+`cache clean` uses the shared cache root from the active config and removes all recognized catalog entries regardless of the limit. It runs offline without a game or .NET helper. Both cleanup paths skip symlinks, temporary files, and unrelated files. A missing cache is an empty result.
+
+The report includes `status`, `cacheDir`, `dryRun`, `fileCount`, `bytes`, and `files` with each affected `path` and byte count. In a dry run these fields describe the files eligible for removal. A real cleanup reports files it removed. It attempts other entries after an I/O failure, lists the failed paths and messages in `errors`, and exits with code `5` if any errors occurred.
 
 ### Output Contract
 

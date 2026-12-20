@@ -30,6 +30,8 @@ toolchain:
   dir:
   # Optional shared cache root. Defaults to the platform user cache dir under spirectl.
   sharedCacheDir:
+  # Limit for generated managed metadata entries in the shared cache, in MiB.
+  metadataCacheMaxMiB: 1024
 
 project:
   # Optional checked-in lifecycle profiles file. Defaults to ./sts2.profiles.yaml

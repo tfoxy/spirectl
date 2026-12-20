@@ -22,6 +22,7 @@ mod latest_fixture;
 pub mod lifecycle;
 pub mod live_bridge;
 mod map_drawings;
+mod metadata_cache;
 mod models;
 mod path_display;
 pub mod project;
@@ -70,6 +71,7 @@ use install_paths::{
 use latest_fixture::{execute_load_latest_fixture_json, record_latest_fixture};
 use live_bridge::{LiveBridgeOverrides, detect_report};
 use map_drawings::execute_map_drawings_json;
+use metadata_cache::CacheCommand;
 use models::execute_models_json;
 use project::ProjectCommand;
 use query::{Evaluation, PathResolution, Predicate, QueryError};

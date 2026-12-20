@@ -1171,6 +1171,16 @@
       "summary": "Report managed toolchain roots, config provenance, and offline helper availability."
     },
     {
+      "command": "cache clean",
+      "example": "sts2 cache clean",
+      "summary": "Remove generated metadata catalog files under the shared cache root, or list them with --dry-run."
+    },
+    {
+      "command": "cache clean",
+      "example": "sts2 --json cache clean --dry-run",
+      "summary": "Remove generated metadata catalog files under the shared cache root, or list them with --dry-run."
+    },
+    {
       "command": "project recover",
       "example": "sts2 project recover --kind decompile",
       "summary": "Own stable repo-local offline recovery outputs and manifests under the managed toolchain root."

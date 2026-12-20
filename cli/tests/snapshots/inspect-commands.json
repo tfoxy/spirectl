@@ -1164,6 +1164,16 @@
     },
     {
       "examples": [
+        "sts2 cache clean",
+        "sts2 --json cache clean --dry-run"
+      ],
+      "name": "cache clean",
+      "readOnly": false,
+      "status": "implemented",
+      "summary": "Remove generated metadata catalog files under the shared cache root, or list them with --dry-run."
+    },
+    {
+      "examples": [
         "sts2 project recover --kind decompile",
         "sts2 --json project recover --kind all"
       ],

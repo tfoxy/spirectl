@@ -1054,6 +1054,13 @@ pub(crate) const COMMANDS: &[CommandInfo] = &[
         examples: &["sts2 toolchain info", "sts2 --json toolchain info"],
     },
     CommandInfo {
+        name: "cache clean",
+        summary: "Remove generated metadata catalog files under the shared cache root, or list them with --dry-run.",
+        status: "implemented",
+        read_only: false,
+        examples: &["sts2 cache clean", "sts2 --json cache clean --dry-run"],
+    },
+    CommandInfo {
         name: "project recover",
         summary: "Own stable repo-local offline recovery outputs and manifests under the managed toolchain root.",
         status: "implemented",

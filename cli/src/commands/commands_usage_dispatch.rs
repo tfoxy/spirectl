@@ -137,6 +137,9 @@ pub(crate) fn canonical_usage_command(command: &Commands) -> &'static str {
         Commands::Toolchain(command) => match &command.command {
             toolchain::ToolchainSubcommand::Info => "toolchain info",
         },
+        Commands::Cache(command) => match &command.command {
+            crate::metadata_cache::CacheSubcommand::Clean(_) => "cache clean",
+        },
         Commands::Project(command) => match &command.command {
             project::ProjectSubcommand::Recover(_) => "project recover",
             project::ProjectSubcommand::Profile(command) => match &command.command {
@@ -391,6 +394,9 @@ fn resolve_instance_and_config(
 > {
     let loaded_config = LoadedConfig::load(cli.config.as_deref())?;
     let mut effective_config = loaded_config.config.clone();
+    if matches!(cli.command, Commands::Cache(_)) {
+        return Ok((loaded_config, effective_config, None));
+    }
     let instance_name =
         cli.instance
             .as_deref()
@@ -479,6 +485,7 @@ pub(crate) fn dispatch_cli_command(
         Commands::Config(command) => handle_config(command, context),
         Commands::Service(command) => handle_service(command, context),
         Commands::Toolchain(command) => handle_toolchain(command, context),
+        Commands::Cache(command) => Ok(crate::metadata_cache::handle_cache(command, context)),
         Commands::Project(command) => handle_project(command, context),
         Commands::Code(command) => handle_code(command, context),
         Commands::Assets(command) => handle_assets(command, context),

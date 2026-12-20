@@ -1,6 +1,6 @@
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::{
     AppConfig, AppContext, AppError, ConfigValueSource, dotnet_helper, resolve_dotnet_tools_path,
@@ -162,9 +162,24 @@ pub(crate) fn resolve_managed_roots(config: &AppConfig, base_dir: &Path) -> Mana
 
     ManagedRoots {
         toolchain_dir,
-        shared_cache_dir,
+        shared_cache_dir: normalize_cache_root(&shared_cache_dir),
         profiles_file,
     }
+}
+
+fn normalize_cache_root(path: &Path) -> PathBuf {
+    // Match the helper's Path.GetFullPath without looking up directories or symlinks.
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => (),
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
 }
 
 fn resolve_optional_path(base_dir: &Path, path: &Path) -> PathBuf {

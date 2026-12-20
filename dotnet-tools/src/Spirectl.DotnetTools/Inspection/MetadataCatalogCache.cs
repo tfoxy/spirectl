@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
@@ -98,7 +99,6 @@ internal sealed class MetadataCatalogCache
                 assembliesDir,
                 modsDir,
                 includeMods,
-                includeDependencies,
                 cacheMode,
                 identity,
                 selectedAssemblies);
@@ -135,7 +135,7 @@ internal sealed class MetadataCatalogCache
         }
 
         var catalog = MetadataCatalog.BuildUncached(assembliesDir, includeMods ? modsDir : null, loadMode, includeDependencies);
-        TryWriteEntry(entryPath, new MetadataCatalogCacheEntry(identity, catalog.ExportSnapshot()));
+        TryWriteJson(entryPath, new MetadataCatalogCacheEntry(identity, catalog.ExportSnapshot()), compress: true);
         return catalog;
     }
 
@@ -144,7 +144,6 @@ internal sealed class MetadataCatalogCache
         string assembliesDir,
         string? modsDir,
         bool includeMods,
-        bool includeDependencies,
         MetadataCatalogCacheMode cacheMode,
         MetadataCatalogCacheIdentity identity,
         IReadOnlyList<SelectedAssemblyPath>? selectedAssemblies)
@@ -219,7 +218,7 @@ internal sealed class MetadataCatalogCache
                 else
                 {
                     var snapshot = MetadataCatalog.BuildDeclarationSnapshot(searchRoots, [selectedAssembly]);
-                    TryWriteJson(entryPath, new DeclarationAssemblyCacheEntry(manifestEntry, snapshot));
+                    TryWriteJson(entryPath, new DeclarationAssemblyCacheEntry(manifestEntry, snapshot), compress: true);
                     snapshots.Add(snapshot);
                 }
             }
@@ -315,12 +314,12 @@ internal sealed class MetadataCatalogCache
 
     private static string BuildDeclarationAssemblyEntryPath(string cacheRoot, string key)
     {
-        return Path.Combine(CanonicalizePath(cacheRoot), "metadata-catalog", "declarations", "assemblies", $"{key}.json");
+        return Path.Combine(CanonicalizePath(cacheRoot), "metadata-catalog", "declarations", "assemblies", $"{key}.json.gz");
     }
 
     private static string BuildReferenceEntryPath(string cacheRoot, string key)
     {
-        return Path.Combine(CanonicalizePath(cacheRoot), "metadata-catalog", "references", $"{key}.json");
+        return Path.Combine(CanonicalizePath(cacheRoot), "metadata-catalog", "references", $"{key}.json.gz");
     }
 
     private static bool TryReadEntry(
@@ -337,8 +336,7 @@ internal sealed class MetadataCatalogCache
                 return false;
             }
 
-            using var stream = File.OpenRead(entryPath);
-            var entry = JsonSerializer.Deserialize<MetadataCatalogCacheEntry>(stream, EntryJsonOptions);
+            var entry = ReadCompressedJson<MetadataCatalogCacheEntry>(entryPath);
             if (entry?.Identity is null
                 || entry.Snapshot is null
                 || !IdentityMatches(entry.Identity, expectedIdentity))
@@ -351,6 +349,7 @@ internal sealed class MetadataCatalogCache
         }
         catch (Exception ex) when (ex is IOException
             or UnauthorizedAccessException
+            or InvalidDataException
             or JsonException
             or InvalidOperationException
             or NullReferenceException
@@ -481,8 +480,7 @@ internal sealed class MetadataCatalogCache
                 return false;
             }
 
-            using var stream = File.OpenRead(entryPath);
-            var entry = JsonSerializer.Deserialize<DeclarationAssemblyCacheEntry>(stream, EntryJsonOptions);
+            var entry = ReadCompressedJson<DeclarationAssemblyCacheEntry>(entryPath);
             if (entry?.Assembly is null
                 || entry.Snapshot is null
                 || !DeclarationAssemblyMatches(entry.Assembly, expectedAssembly))
@@ -495,6 +493,7 @@ internal sealed class MetadataCatalogCache
         }
         catch (Exception ex) when (ex is IOException
             or UnauthorizedAccessException
+            or InvalidDataException
             or JsonException
             or InvalidOperationException
             or NullReferenceException
@@ -504,12 +503,14 @@ internal sealed class MetadataCatalogCache
         }
     }
 
-    private static void TryWriteEntry(string entryPath, MetadataCatalogCacheEntry entry)
+    private static T? ReadCompressedJson<T>(string entryPath)
     {
-        TryWriteJson(entryPath, entry);
+        using var stream = File.OpenRead(entryPath);
+        using var gzip = new GZipStream(stream, CompressionMode.Decompress);
+        return JsonSerializer.Deserialize<T>(gzip, EntryJsonOptions);
     }
 
-    private static void TryWriteJson<T>(string entryPath, T entry)
+    private static void TryWriteJson<T>(string entryPath, T entry, bool compress = false)
     {
         try
         {
@@ -526,7 +527,16 @@ internal sealed class MetadataCatalogCache
             {
                 using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    JsonSerializer.Serialize(stream, entry, EntryJsonOptions);
+                    if (compress)
+                    {
+                        using var gzip = new GZipStream(stream, CompressionLevel.Fastest, leaveOpen: true);
+                        JsonSerializer.Serialize(gzip, entry, EntryJsonOptions);
+                    }
+                    else
+                    {
+                        JsonSerializer.Serialize(stream, entry, EntryJsonOptions);
+                    }
+
                     stream.Flush(flushToDisk: true);
                 }
 

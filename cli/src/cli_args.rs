@@ -240,6 +240,8 @@ pub enum Commands {
     Config(ConfigCommand),
     Service(ServiceCommand),
     Toolchain(ToolchainCommand),
+    /// Manage the generated metadata catalog cache.
+    Cache(CacheCommand),
     Project(ProjectCommand),
     Code(CodeCommand),
     Assets(AssetCommand),

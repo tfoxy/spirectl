@@ -129,6 +129,16 @@ pub(crate) fn handle_code(
     context: AppContext<'_>,
 ) -> Result<RenderedCommand, AppError> {
     let mut helper_args = Vec::<OsString>::new();
+    let trim_cache = matches!(
+        command.command,
+        CodeSubcommand::Locate(_)
+            | CodeSubcommand::Describe(_)
+            | CodeSubcommand::Decompile(_)
+            | CodeSubcommand::Refs(_)
+            | CodeSubcommand::Derived(_)
+            | CodeSubcommand::Hooks(_)
+            | CodeSubcommand::HookInfo(_)
+    );
 
     match command.command {
         CodeSubcommand::Locate(args) => {
@@ -390,7 +400,9 @@ pub(crate) fn handle_code(
         }
     }
 
-    append_helper_cache_args(&mut helper_args, context);
+    let managed = toolchain::resolve_managed_roots(context.config, &context.config_origin.base_dir);
+    helper_args.push("--cache-dir".into());
+    helper_args.push(managed.shared_cache_dir.as_os_str().into());
 
     if context.json_output {
         helper_args.push("--json".into());
@@ -398,13 +410,14 @@ pub(crate) fn handle_code(
 
     let plan =
         dotnet_helper::resolve_dotnet_helper_launch(context.config, context.config_provenance);
-    dotnet_helper::run_dotnet_helper(&plan, &helper_args, context.json_output)
-}
-
-pub(crate) fn append_helper_cache_args(args: &mut Vec<OsString>, context: AppContext<'_>) {
-    let managed = toolchain::resolve_managed_roots(context.config, &context.config_origin.base_dir);
-    args.push("--cache-dir".into());
-    args.push(managed.shared_cache_dir.into_os_string());
+    let response = dotnet_helper::run_dotnet_helper(&plan, &helper_args, context.json_output)?;
+    if trim_cache && response.exit_code == 0 {
+        crate::metadata_cache::trim(
+            &managed.shared_cache_dir,
+            context.config.toolchain.metadata_cache_max_mib,
+        );
+    }
+    Ok(response)
 }
 
 pub(crate) fn handle_assets(

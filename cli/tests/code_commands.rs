@@ -6,12 +6,15 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
+#[cfg(unix)]
+use std::time::SystemTime;
 use sts2::{Cli, RenderedCommand, run_cli};
 
 fn run(args: &[&str]) -> RenderedCommand {
     let _lock = test_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _cache = DefaultCacheGuard::new();
     let cli = Cli::parse_from(args.iter().copied());
     run_cli(cli).expect("command should succeed")
 }
@@ -20,6 +23,7 @@ fn run_in_dir(workdir: &Path, args: &[&str]) -> RenderedCommand {
     let _lock = test_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _cache = DefaultCacheGuard::new();
     let _guard = CurrentDirGuard::enter(workdir);
     let cli = Cli::parse_from(args.iter().copied());
     run_cli(cli).expect("command should succeed")
@@ -59,18 +63,8 @@ fn build_fixture_assembly() -> &'static PathBuf {
     static FIXTURE_ASSEMBLY: OnceLock<PathBuf> = OnceLock::new();
 
     FIXTURE_ASSEMBLY.get_or_init(|| {
-        let repo_root = repo_root();
-        let fixture_project = repo_root
-            .join("dotnet-tools/tests/Spirectl.DotnetTools.TestSymbols/Spirectl.DotnetTools.TestSymbols.csproj");
-        let status = Command::new("dotnet")
-            .arg("build")
-            .arg(&fixture_project)
-            .current_dir(&repo_root)
-            .status()
-            .expect("build fixture assembly");
-        assert!(status.success(), "expected fixture project build to succeed");
-
-        repo_root.join(
+        build_fixture_project(
+            "dotnet-tools/tests/Spirectl.DotnetTools.TestSymbols/Spirectl.DotnetTools.TestSymbols.csproj",
             "dotnet-tools/tests/Spirectl.DotnetTools.TestSymbols/bin/Debug/net9.0/Spirectl.DotnetTools.TestSymbols.dll",
         )
     })
@@ -177,6 +171,7 @@ fn run_in_dir_with_fake_dotnet(
     let _lock = test_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _cache = DefaultCacheGuard::new();
     let _dir_guard = CurrentDirGuard::enter(workdir);
     let fake_dotnet = fake_dotnet_path();
     let fake_bin = workdir.join(".fake-bin");
@@ -212,7 +207,7 @@ struct EnvGuard {
 }
 
 impl EnvGuard {
-    fn set(key: &str, value: String) -> Self {
+    fn set(key: &str, value: impl AsRef<std::ffi::OsStr>) -> Self {
         let original = std::env::var_os(key);
         unsafe {
             std::env::set_var(key, value);
@@ -220,6 +215,25 @@ impl EnvGuard {
         Self {
             key: key.to_string(),
             original,
+        }
+    }
+}
+
+struct DefaultCacheGuard {
+    _env: [EnvGuard; 2],
+    _dir: tempfile::TempDir,
+}
+
+impl DefaultCacheGuard {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("isolated default cache root");
+        let root = dir.path().canonicalize().expect("absolute cache root");
+        Self {
+            _env: [
+                EnvGuard::set("XDG_CACHE_HOME", &root),
+                EnvGuard::set("LOCALAPPDATA", &root),
+            ],
+            _dir: dir,
         }
     }
 }
@@ -319,6 +333,7 @@ fn declaration_manifest_files(cache_dir: &Path) -> Vec<PathBuf> {
     cache_json_files_matching(
         &cache_dir.join("metadata-catalog").join("declarations"),
         "manifest-",
+        ".json",
     )
 }
 
@@ -329,14 +344,19 @@ fn declaration_assembly_entry_files(cache_dir: &Path) -> Vec<PathBuf> {
             .join("declarations")
             .join("assemblies"),
         "",
+        ".json.gz",
     )
 }
 
 fn reference_entry_files(cache_dir: &Path) -> Vec<PathBuf> {
-    cache_json_files_matching(&cache_dir.join("metadata-catalog").join("references"), "")
+    cache_json_files_matching(
+        &cache_dir.join("metadata-catalog").join("references"),
+        "",
+        ".json.gz",
+    )
 }
 
-fn cache_json_files_matching(entry_dir: &Path, prefix: &str) -> Vec<PathBuf> {
+fn cache_json_files_matching(entry_dir: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
     if !entry_dir.exists() {
         return Vec::new();
     }
@@ -345,16 +365,396 @@ fn cache_json_files_matching(entry_dir: &Path, prefix: &str) -> Vec<PathBuf> {
         .expect("read cache entry dir")
         .map(|entry| entry.expect("cache entry").path())
         .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "json")
-                && path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with(prefix))
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(prefix) && name.ends_with(suffix))
         })
         .collect();
     files.sort();
     files
+}
+
+fn write_cache_file(root: &Path, name: &str, bytes: u64) -> PathBuf {
+    let path = root.join(name);
+    fs::create_dir_all(path.parent().expect("cache parent")).expect("create cache directory");
+    fs::File::create(&path)
+        .expect("create cache file")
+        .set_len(bytes)
+        .expect("size cache file");
+    path
+}
+
+fn run_cache_clean(
+    workdir: &Path,
+    cache_dir: Option<&str>,
+    flags: &[&str],
+) -> std::process::Output {
+    let _lock = test_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cache_home = workdir.join("cache-home");
+    fs::create_dir_all(&cache_home).expect("isolated cache home");
+    let config = workdir.join("cache-test.yaml");
+    let mut yaml = "game:\n  path: missing-game\ntools:\n  dotnetToolsPath: missing-helper.dll\ninstances:\n  default: fixture\n  isolatedBuild: true\n".to_owned();
+    if let Some(cache_dir) = cache_dir {
+        yaml.push_str(&format!("toolchain:\n  sharedCacheDir: {cache_dir}\n"));
+    }
+    fs::write(&config, yaml).expect("write cache config");
+    Command::new(env!("CARGO_BIN_EXE_sts2"))
+        .arg("--config")
+        .arg(config)
+        .args(["cache", "clean"])
+        .args(flags)
+        .env("XDG_CACHE_HOME", &cache_home)
+        .env("LOCALAPPDATA", &cache_home)
+        .env_remove("SPIRECTL_INSTANCE")
+        .current_dir(workdir)
+        .output()
+        .expect("run cache clean")
+}
+
+fn report_path(value: &Value) -> &Path {
+    Path::new(value.as_str().expect("path string in cache report"))
+}
+
+#[test]
+fn cache_clean_dry_run_and_removal_report_only_owned_files() {
+    let workdir = tempfile::tempdir().expect("workdir");
+    let cache = workdir.path().join("cache");
+    let key = "a".repeat(64);
+    let other = "b".repeat(64);
+    let catalog = "metadata-catalog";
+    let owned = [
+        write_cache_file(
+            &cache,
+            &format!("{catalog}/declarations/manifest-{key}.json"),
+            5,
+        ),
+        write_cache_file(
+            &cache,
+            &format!("{catalog}/declarations/assemblies/{key}.json"),
+            7,
+        ),
+        write_cache_file(
+            &cache,
+            &format!("{catalog}/declarations/assemblies/{other}.json.gz"),
+            11,
+        ),
+        write_cache_file(&cache, &format!("{catalog}/references/{key}.json"), 13),
+        write_cache_file(&cache, &format!("{catalog}/references/{other}.json.gz"), 17),
+    ];
+    let unrelated = [
+        write_cache_file(&cache, &format!("other-cache/{key}.json.gz"), 19),
+        write_cache_file(&cache, &format!("{catalog}/declarations/{key}.json"), 19),
+        write_cache_file(
+            &cache,
+            &format!("{catalog}/declarations/manifest-{key}.json.gz"),
+            19,
+        ),
+        write_cache_file(
+            &cache,
+            &format!("{catalog}/references/.{key}.json.gz.123.tmp"),
+            19,
+        ),
+        write_cache_file(&cache, &format!("{catalog}/references/{key}0.json.gz"), 19),
+        write_cache_file(
+            &cache,
+            &format!("{catalog}/references/{}.json", "D".repeat(64)),
+            19,
+        ),
+        write_cache_file(
+            &cache,
+            &format!("{catalog}/references/nested/{key}.json"),
+            19,
+        ),
+    ];
+    let entry_dir = cache.join(format!("{catalog}/references/{}.json", "c".repeat(64)));
+    fs::create_dir(&entry_dir).expect("directory with an entry filename");
+
+    for dry_run in [true, false] {
+        let flags: &[&str] = if dry_run {
+            &["--json", "--dry-run"]
+        } else {
+            &["--json"]
+        };
+        let output = run_cache_clean(workdir.path(), Some("cache"), flags);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let payload: Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+        assert_eq!(payload["status"], "ok");
+        assert_eq!(report_path(&payload["cacheDir"]), cache);
+        assert_eq!(payload["dryRun"], dry_run);
+        assert_eq!(payload["fileCount"], owned.len());
+        assert_eq!(payload["bytes"], 53);
+        assert_eq!(payload["errors"], serde_json::json!([]));
+        let entries = payload["files"].as_array().expect("file details");
+        for (path, bytes) in owned.iter().zip([5, 7, 11, 13, 17]) {
+            let entry = entries
+                .iter()
+                .find(|entry| report_path(&entry["path"]) == path)
+                .unwrap_or_else(|| panic!("missing cache file in report: {}", path.display()));
+            assert_eq!(entry["bytes"], bytes);
+            assert_eq!(path.exists(), dry_run, "{}", path.display());
+        }
+        assert!(unrelated.iter().all(|path| path.is_file()));
+        assert!(entry_dir.is_dir());
+    }
+}
+
+#[test]
+fn cache_clean_normalizes_parent_components_through_missing_directories() {
+    let workdir = tempfile::tempdir().expect("workdir");
+    let cache = workdir.path().join("cache");
+    let key = "a".repeat(64);
+    let entry = write_cache_file(
+        &cache,
+        &format!("metadata-catalog/references/{key}.json.gz"),
+        5,
+    );
+    let configured = workdir.path().join("missing/../cache");
+
+    let output = run_cache_clean(
+        workdir.path(),
+        Some(configured.to_str().expect("cache path")),
+        &["--json", "--dry-run"],
+    );
+    assert!(output.status.success());
+    let payload: Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+    assert_eq!(report_path(&payload["cacheDir"]), cache);
+    assert_eq!(payload["fileCount"], 1);
+    assert!(entry.is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_clean_normalizes_parent_components_before_following_symlinks() {
+    let workdir = tempfile::tempdir().expect("workdir");
+    let key = "a".repeat(64);
+    let name = format!("metadata-catalog/references/{key}.json.gz");
+    let cache = workdir.path().join("cache");
+    let entry = write_cache_file(&cache, &name, 5);
+    let other_entry = write_cache_file(&workdir.path().join("real/cache"), &name, 7);
+    let target = workdir.path().join("real/a/b");
+    fs::create_dir_all(&target).expect("symlink target");
+    let project = workdir.path().join("proj");
+    fs::create_dir(&project).expect("project directory");
+    std::os::unix::fs::symlink(target, project.join("link")).expect("symlink parent");
+    let configured = project.join("link/../../cache");
+
+    let output = run_cache_clean(
+        workdir.path(),
+        Some(configured.to_str().expect("cache path")),
+        &["--json"],
+    );
+    assert!(output.status.success());
+    let payload: Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+    assert_eq!(report_path(&payload["cacheDir"]), cache);
+    assert_eq!(payload["fileCount"], 1);
+    assert!(!entry.exists());
+    assert_eq!(fs::metadata(other_entry).expect("unrelated entry").len(), 7);
+}
+
+#[test]
+fn cache_clean_absent_root_succeeds_in_text_mode() {
+    let workdir = tempfile::tempdir().expect("workdir");
+    let output = run_cache_clean(workdir.path(), Some("cache"), &["--dry-run"]);
+    assert!(output.status.success());
+    let report: serde_yaml::Value = serde_yaml::from_slice(&output.stdout).expect("text result");
+    assert_eq!(report["fileCount"].as_u64(), Some(0));
+    assert_eq!(report["bytes"].as_u64(), Some(0));
+    assert_eq!(report["dryRun"].as_bool(), Some(true));
+    assert!(!workdir.path().join("cache").exists());
+}
+
+#[test]
+fn cache_clean_uses_the_default_cache_root_when_unconfigured() {
+    let workdir = tempfile::tempdir().expect("workdir");
+    let cache = workdir.path().join("cache-home/spirectl");
+    let key = "a".repeat(64);
+    let entry = write_cache_file(
+        &cache,
+        &format!("metadata-catalog/references/{key}.json.gz"),
+        5,
+    );
+    let output = run_cache_clean(workdir.path(), None, &["--json"]);
+    assert!(output.status.success());
+    let payload: Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+    assert_eq!(report_path(&payload["cacheDir"]), cache);
+    assert_eq!(payload["fileCount"], 1);
+    assert!(!entry.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_clean_skips_symlinks_to_files_and_catalog_directories() {
+    use std::os::unix::fs::symlink;
+
+    let key = "a".repeat(64);
+    let declarations = "metadata-catalog/declarations/assemblies";
+    let references = "metadata-catalog/references";
+    for (linked, suffix) in [
+        ("", declarations),
+        ("metadata-catalog", "declarations/assemblies"),
+        ("metadata-catalog/declarations", "assemblies"),
+        (declarations, ""),
+        (references, ""),
+    ] {
+        let workdir = tempfile::tempdir().expect("workdir");
+        let cache = workdir.path().join("cache");
+        let outside = workdir.path().join("outside").join(suffix);
+        let target = write_cache_file(&outside, &format!("{key}.json.gz"), 5);
+        let link = if linked.is_empty() {
+            cache.clone()
+        } else {
+            cache.join(linked)
+        };
+        fs::create_dir_all(link.parent().expect("link parent")).expect("create link parent");
+        let destination = workdir.path().join("outside");
+        symlink(destination, &link).expect("directory symlink");
+
+        let output = run_cache_clean(workdir.path(), Some("cache"), &["--json"]);
+        assert!(output.status.success());
+        let payload: Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+        assert_eq!(payload["fileCount"], 0);
+        assert!(target.is_file());
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("preserve link")
+                .is_symlink()
+        );
+    }
+
+    let workdir = tempfile::tempdir().expect("workdir");
+    let target = write_cache_file(workdir.path(), "outside.json.gz", 5);
+    let link = workdir
+        .path()
+        .join(format!("cache/{references}/{key}.json.gz"));
+    fs::create_dir_all(link.parent().expect("link parent")).expect("create link parent");
+    symlink(&target, &link).expect("file symlink");
+    let output = run_cache_clean(workdir.path(), Some("cache"), &["--json"]);
+    assert!(output.status.success());
+    let payload: Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+    assert_eq!(payload["fileCount"], 0);
+    assert!(target.is_file());
+    assert!(
+        fs::symlink_metadata(&link)
+            .expect("preserve link")
+            .is_symlink()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_clean_reports_io_errors_with_a_failure_exit() {
+    let workdir = tempfile::tempdir().expect("workdir");
+    let blocked = write_cache_file(workdir.path(), "blocked", 5);
+    let output = run_cache_clean(workdir.path(), Some("blocked/cache"), &["--json"]);
+
+    assert_eq!(output.status.code(), Some(5));
+    let payload: Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+    assert_eq!(payload["status"], "error");
+    assert_eq!(payload["fileCount"], 0);
+    assert_eq!(payload["bytes"], 0);
+    assert_eq!(
+        report_path(&payload["errors"][0]["path"]),
+        blocked.join("cache")
+    );
+    assert!(blocked.is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn code_trims_metadata_cache_oldest_first_only_after_successful_metadata_commands() {
+    let workdir = tempfile::tempdir().expect("workdir");
+    let assemblies_dir = fake_assemblies_dir();
+    let resources_dir = workdir.path().join("resources");
+    fs::create_dir(&resources_dir).expect("resources dir");
+    let dll = workdir.path().join("custom-helper.dll");
+    touch(&dll);
+    let log = workdir.path().join("dotnet.log");
+    let config = workdir.path().join("code-test.yaml");
+    fs::write(&config, format!(
+        "game:\n  assembliesDir: {}\n  resourcesDir: {}\ntools:\n  dotnetToolsPath: {}\ntoolchain:\n  sharedCacheDir: missing/../cache\n  metadataCacheMaxMiB: 1\n",
+        assemblies_dir.path().display(), resources_dir.display(), dll.display(),
+    )).expect("write code config");
+    let cache = workdir.path().join("cache/metadata-catalog");
+    let key = "a".repeat(64);
+    let other = "b".repeat(64);
+    let oldest = write_cache_file(
+        &cache,
+        &format!("declarations/manifest-{key}.json"),
+        256 * 1024,
+    );
+    let first_tie = write_cache_file(
+        &cache,
+        &format!("declarations/assemblies/{key}.json"),
+        512 * 1024,
+    );
+    let second_tie = write_cache_file(&cache, &format!("references/{key}.json.gz"), 512 * 1024);
+    let newest = write_cache_file(&cache, &format!("references/{other}.json.gz"), 256 * 1024);
+    let unknown = write_cache_file(&cache, "references/unrelated.json", 2 * 1024 * 1024);
+    for (path, seconds) in [
+        (&oldest, 1),
+        (&first_tie, 2),
+        (&second_tie, 2),
+        (&newest, 3),
+    ] {
+        fs::File::open(path)
+            .expect("open cache file")
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+            .expect("set cache mtime");
+    }
+
+    let invoke = |command: &[&str], exit_code: &str| {
+        let mut args = vec![
+            "sts2",
+            "--json",
+            "--config",
+            config.to_str().expect("config path"),
+            "code",
+        ];
+        args.extend_from_slice(command);
+        run_in_dir_with_fake_dotnet(
+            workdir.path(),
+            &args,
+            &[
+                ("FAKE_DOTNET_LOG", log.display().to_string()),
+                ("FAKE_DOTNET_EXIT_CODE", exit_code.to_string()),
+            ],
+        )
+    };
+    assert_eq!(
+        invoke(&["locate", "type", "DeckController"], "7").exit_code,
+        7
+    );
+    assert_eq!(invoke(&["scene-search", "scene"], "0").exit_code, 0);
+    assert!(
+        [&oldest, &first_tie, &second_tie, &newest, &unknown]
+            .into_iter()
+            .all(|path| path.is_file())
+    );
+
+    let result = invoke(&["locate", "type", "DeckController"], "0");
+    assert_eq!(result.exit_code, 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.stdout).expect("helper JSON"),
+        serde_json::json!({ "command": "locate", "status": "ok" })
+    );
+    let cache_arg = format!(
+        "--cache-dir {} --json",
+        workdir.path().join("cache").display()
+    );
+    assert!(read_log(&log).iter().all(|call| call.ends_with(&cache_arg)));
+    assert!(!oldest.exists());
+    assert!(!first_tie.exists());
+    assert!(
+        [&second_tie, &newest, &unknown]
+            .into_iter()
+            .all(|path| path.is_file())
+    );
 }
 
 #[test]
@@ -1972,10 +2372,14 @@ fn build_reference_consumer_assembly() -> &'static PathBuf {
 }
 
 fn build_fixture_project(project_relative: &str, output_relative: &str) -> PathBuf {
+    let _lock = test_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let repo_root = repo_root();
     let status = Command::new("dotnet")
         .arg("build")
         .arg(repo_root.join(project_relative))
+        .args(["-m:1", "-nodeReuse:false", "-p:UseSharedCompilation=false"])
         .current_dir(&repo_root)
         .status()
         .expect("build fixture project");

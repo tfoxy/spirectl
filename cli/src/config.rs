@@ -949,10 +949,39 @@ impl Default for ToolsConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-#[derive(Default)]
 pub struct ToolchainConfig {
     pub dir: Option<String>,
     pub shared_cache_dir: Option<String>,
+    #[serde(
+        rename = "metadataCacheMaxMiB",
+        deserialize_with = "deserialize_metadata_cache_max_mib"
+    )]
+    pub metadata_cache_max_mib: u64,
+}
+
+pub(crate) const BYTES_PER_MIB: u64 = 1024 * 1024;
+
+impl Default for ToolchainConfig {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            shared_cache_dir: None,
+            metadata_cache_max_mib: 1024,
+        }
+    }
+}
+
+fn deserialize_metadata_cache_max_mib<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let mib = u64::deserialize(deserializer)?;
+    if mib == 0 || mib.checked_mul(BYTES_PER_MIB).is_none() {
+        return Err(serde::de::Error::custom(
+            "toolchain.metadataCacheMaxMiB must be a positive integer that fits in a 64-bit byte count",
+        ));
+    }
+    Ok(mib)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

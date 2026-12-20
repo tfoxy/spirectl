@@ -21,9 +21,12 @@ fn run_in_dir_with_env(
     args: &[&str],
     envs: &[(&str, &str)],
 ) -> std::process::Output {
+    let cache_home = workdir.join("cache-home");
     Command::new(sts2_bin())
         .args(args)
         .current_dir(workdir)
+        .env("XDG_CACHE_HOME", &cache_home)
+        .env("LOCALAPPDATA", &cache_home)
         .envs(envs.iter().copied())
         .output()
         .expect("run sts2 binary")
@@ -67,6 +70,36 @@ fn run_error_json_in_dir_with_env(workdir: &Path, args: &[&str], envs: &[(&str, 
 fn read_yaml_value(path: &Path) -> serde_yaml::Value {
     let raw = fs::read_to_string(path).expect("read yaml");
     serde_yaml::from_str(&raw).expect("parse yaml")
+}
+
+#[test]
+fn metadata_cache_limit_loads_checked_in_config_and_validates_overrides() {
+    let repo_config =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sts2.config.yaml");
+    let checked_in = sts2::AppConfig::load(Some(&repo_config)).expect("load checked-in config");
+    assert_eq!(checked_in.toolchain.metadata_cache_max_mib, 1024);
+
+    let dir = tempfile::tempdir().expect("fixture config directory");
+    let config = dir.path().join("sts2.config.yaml");
+    for (yaml, expected) in [
+        ("toolchain: {}\n", Some(1024)),
+        ("toolchain: {metadataCacheMaxMiB: 1}\n", Some(1)),
+        ("toolchain: {metadataCacheMaxMiB: 0}\n", None),
+        ("toolchain: {metadataCacheMaxMiB: -1}\n", None),
+        ("toolchain: {metadataCacheMaxMiB: 0.5}\n", None),
+        ("toolchain: {metadataCacheMaxMiB: null}\n", None),
+        ("toolchain: {metadataCacheMaxMiB: 17592186044416}\n", None),
+    ] {
+        fs::write(&config, yaml).expect("write config");
+        let result = sts2::AppConfig::load(Some(&config));
+        assert_eq!(
+            result
+                .ok()
+                .map(|config| config.toolchain.metadata_cache_max_mib),
+            expected,
+            "{yaml}"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]

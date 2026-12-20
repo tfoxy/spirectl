@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Spirectl.DotnetTools;
@@ -77,7 +79,7 @@ public sealed class ToolCommandDispatcherTests
     public void LocateAcceptsInternalCacheOptionsWithoutChangingJsonPayload(string cacheMode)
     {
         using var layout = TestAssemblyLayout.Create();
-        var cacheDir = Path.Combine(Path.GetTempPath(), $"spirectl-cache-{Guid.NewGuid():N}");
+        var cacheDir = layout.CacheDir;
         var result = ToolCommandDispatcher.Dispatch(
             [
                 "locate",
@@ -106,14 +108,14 @@ public sealed class ToolCommandDispatcherTests
     public void ColdLocateWritesOnlyDeclarationsCacheEntry()
     {
         using var layout = TestAssemblyLayout.Create();
-        var cacheDir = CreateTempCacheDir();
+        var cacheDir = layout.CacheDir;
 
         var result = DispatchLocate(layout.GameAssembliesDir, cacheDir, "auto");
 
         Assert.Equal(0, result.ExitCode);
         var manifestPath = Assert.Single(EnumerateDeclarationManifestFiles(cacheDir));
-        var assemblyEntryPaths = EnumerateDeclarationAssemblyEntryFiles(cacheDir);
-        Assert.Single(assemblyEntryPaths);
+        var assemblyEntryPath = Assert.Single(EnumerateDeclarationAssemblyEntryFiles(cacheDir));
+        AssertCompressedCacheEntry(assemblyEntryPath);
         Assert.Empty(EnumerateReferenceEntryFiles(cacheDir));
         using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
         var manifestRoot = manifest.RootElement;
@@ -127,7 +129,7 @@ public sealed class ToolCommandDispatcherTests
     public void RepeatedRequireHitReusesDeclarationsCacheEntry()
     {
         using var layout = TestAssemblyLayout.Create();
-        var cacheDir = CreateTempCacheDir();
+        var cacheDir = layout.CacheDir;
         var cold = DispatchLocate(layout.GameAssembliesDir, cacheDir, "auto");
         Assert.Equal(0, cold.ExitCode);
 
@@ -148,7 +150,7 @@ public sealed class ToolCommandDispatcherTests
     public void ReferenceBackedCommandsWriteSeparateReferencesCacheEntry(string command, string? subject, string query)
     {
         using var layout = TestAssemblyLayout.Create(includeResourceFixtures: true);
-        var cacheDir = CreateTempCacheDir();
+        var cacheDir = layout.CacheDir;
 
         var cold = DispatchInspection(command, subject, query, layout.GameAssembliesDir, cacheDir, "auto");
         var repeat = DispatchInspection(command, subject, query, layout.GameAssembliesDir, cacheDir, "require-hit");
@@ -157,7 +159,8 @@ public sealed class ToolCommandDispatcherTests
         Assert.Equal(0, repeat.ExitCode);
         Assert.Empty(EnumerateDeclarationManifestFiles(cacheDir));
         Assert.Empty(EnumerateDeclarationAssemblyEntryFiles(cacheDir));
-        Assert.Single(EnumerateReferenceEntryFiles(cacheDir));
+        var entryPath = Assert.Single(EnumerateReferenceEntryFiles(cacheDir));
+        AssertCompressedCacheEntry(entryPath);
         AssertJsonEquivalent(cold.Output, repeat.Output);
     }
 
@@ -165,7 +168,7 @@ public sealed class ToolCommandDispatcherTests
     public void DisabledCacheProducesNoFiles()
     {
         using var layout = TestAssemblyLayout.Create();
-        var cacheDir = CreateTempCacheDir();
+        var cacheDir = layout.CacheDir;
 
         var result = DispatchLocate(layout.GameAssembliesDir, cacheDir, "disabled");
 
@@ -177,7 +180,7 @@ public sealed class ToolCommandDispatcherTests
     public void RefreshRebuildsCorruptEntries()
     {
         using var layout = TestAssemblyLayout.Create();
-        var cacheDir = CreateTempCacheDir();
+        var cacheDir = layout.CacheDir;
         Assert.Equal(0, DispatchLocate(layout.GameAssembliesDir, cacheDir, "auto").ExitCode);
         var entryPath = EnumerateDeclarationManifestFiles(cacheDir).Single();
         File.WriteAllText(entryPath, "{ corrupt json");
@@ -195,7 +198,7 @@ public sealed class ToolCommandDispatcherTests
     public void AutoRebuildsWhenAssemblyFingerprintChanges()
     {
         using var layout = TestAssemblyLayout.Create(includeExtraGameAssembly: true);
-        var cacheDir = CreateTempCacheDir();
+        var cacheDir = layout.CacheDir;
         var cold = DispatchLocate(layout.GameAssembliesDir, cacheDir, "auto");
         Assert.Equal(0, cold.ExitCode);
         Assert.Equal(2, EnumerateDeclarationAssemblyEntryFiles(cacheDir).Count);
@@ -262,7 +265,7 @@ public sealed class ToolCommandDispatcherTests
     public void AutoRebuildsIncompatibleEntriesAtExpectedPath(string mutation)
     {
         using var layout = TestAssemblyLayout.Create();
-        var cacheDir = CreateTempCacheDir();
+        var cacheDir = layout.CacheDir;
         var cold = DispatchLocate(layout.GameAssembliesDir, cacheDir, "auto");
         Assert.Equal(0, cold.ExitCode);
         var entryPath = EnumerateDeclarationManifestFiles(cacheDir).Single();
@@ -281,7 +284,7 @@ public sealed class ToolCommandDispatcherTests
     public void AutoRebuildsCorruptDeclarationManifestAtExpectedPath()
     {
         using var layout = TestAssemblyLayout.Create();
-        var cacheDir = CreateTempCacheDir();
+        var cacheDir = layout.CacheDir;
         var cold = DispatchLocate(layout.GameAssembliesDir, cacheDir, "auto");
         Assert.Equal(0, cold.ExitCode);
         var manifestPath = EnumerateDeclarationManifestFiles(cacheDir).Single();
@@ -299,38 +302,62 @@ public sealed class ToolCommandDispatcherTests
         AssertValidDeclarationManifest(cacheDir);
     }
 
-    [Fact]
-    public void AutoRebuildsCorruptDeclarationAssemblyEntryAtExpectedPath()
+    [Theory]
+    [InlineData("locate")]
+    [InlineData("refs")]
+    public void AutoRebuildsCacheEntryWithCorruptGzipChecksum(string command)
     {
         using var layout = TestAssemblyLayout.Create();
-        var cacheDir = CreateTempCacheDir();
-        var cold = DispatchLocate(layout.GameAssembliesDir, cacheDir, "auto");
-        Assert.Equal(0, cold.ExitCode);
-        var entryPath = EnumerateDeclarationAssemblyEntryFiles(cacheDir).Single();
-        File.WriteAllText(entryPath, "{ corrupt assembly entry json");
+        var cacheDir = layout.CacheDir;
+        ToolCommandResult Dispatch(string mode) => DispatchInspection(
+            command, "type", "Spirectl.TestSymbols.Gameplay.DeckController", layout.GameAssembliesDir, cacheDir, mode);
 
-        var rebuilt = DispatchLocate(layout.GameAssembliesDir, cacheDir, "auto");
-        var refresh = DispatchLocate(layout.GameAssembliesDir, cacheDir, "refresh");
-        var requireHit = DispatchLocate(layout.GameAssembliesDir, cacheDir, "require-hit");
+        var cold = Dispatch("auto");
+        Assert.Equal(0, cold.ExitCode);
+        var entryPath = Assert.Single(command == "locate"
+            ? EnumerateDeclarationAssemblyEntryFiles(cacheDir)
+            : EnumerateReferenceEntryFiles(cacheDir));
+        var entryBytes = File.ReadAllBytes(entryPath);
+        entryBytes[^8] ^= 1; // The gzip trailer starts with the uncompressed checksum.
+        File.WriteAllBytes(entryPath, entryBytes);
+
+        Assert.Equal(3, Dispatch("require-hit").ExitCode);
+        var rebuilt = Dispatch("auto");
+        var requireHit = Dispatch("require-hit");
 
         Assert.Equal(0, rebuilt.ExitCode);
-        Assert.Equal(0, refresh.ExitCode);
         Assert.Equal(0, requireHit.ExitCode);
         AssertNoCacheDiagnostics(rebuilt.Output);
-        AssertNoCacheDiagnostics(refresh.Output);
         AssertNoCacheDiagnostics(requireHit.Output);
         AssertJsonEquivalent(cold.Output, rebuilt.Output);
-        AssertJsonEquivalent(rebuilt.Output, refresh.Output);
-        AssertJsonEquivalent(refresh.Output, requireHit.Output);
-        AssertValidDeclarationManifest(cacheDir);
-        AssertValidDeclarationAssemblyEntries(cacheDir);
+        AssertJsonEquivalent(rebuilt.Output, requireHit.Output);
+        AssertCompressedCacheEntry(entryPath);
+    }
+
+    [Theory]
+    [InlineData("locate")]
+    [InlineData("refs")]
+    public void AutoReturnsUncachedResultWhenCacheCannotBeWritten(string command)
+    {
+        using var layout = TestAssemblyLayout.Create();
+        File.WriteAllText(layout.CacheDir, "cache path is a file");
+        ToolCommandResult Dispatch(string mode) => DispatchInspection(
+            command, "type", "Spirectl.TestSymbols.Gameplay.DeckController", layout.GameAssembliesDir, layout.CacheDir, mode);
+
+        var uncached = Dispatch("disabled");
+        var unavailable = Dispatch("auto");
+
+        Assert.Equal(0, uncached.ExitCode);
+        Assert.Equal(0, unavailable.ExitCode);
+        AssertJsonEquivalent(uncached.Output, unavailable.Output);
+        Assert.Equal("cache path is a file", File.ReadAllText(layout.CacheDir));
     }
 
     [Fact]
     public async Task ParallelAutoDispatchesLeaveReusableCacheEntry()
     {
         using var layout = TestAssemblyLayout.Create();
-        var cacheDir = CreateTempCacheDir();
+        var cacheDir = layout.CacheDir;
         var cold = DispatchLocate(layout.GameAssembliesDir, cacheDir, "auto");
         Assert.Equal(0, cold.ExitCode);
         var entryPath = EnumerateDeclarationAssemblyEntryFiles(cacheDir).Single();
@@ -357,7 +384,7 @@ public sealed class ToolCommandDispatcherTests
     public void CachedExecutionPreservesUncachedJsonOutputShape()
     {
         using var layout = TestAssemblyLayout.Create();
-        var cacheDir = CreateTempCacheDir();
+        var cacheDir = layout.CacheDir;
         var uncached = ToolCommandDispatcher.Dispatch(
             ["describe", "type", "Spirectl.TestSymbols.Gameplay.DeckController", "--assemblies-dir", layout.GameAssembliesDir, "--json"]);
         var cached = ToolCommandDispatcher.Dispatch(
@@ -382,7 +409,7 @@ public sealed class ToolCommandDispatcherTests
     {
         using var layout = TestAssemblyLayout.Create();
         CopyDependencyAssembly<System.Text.Json.JsonDocument>(layout.GameAssembliesDir);
-        var cacheDir = CreateTempCacheDir();
+        var cacheDir = layout.CacheDir;
         var cold = DispatchInspectionWithExtraArgs(
             "locate",
             "type",
@@ -423,7 +450,7 @@ public sealed class ToolCommandDispatcherTests
     {
         using var layout = TestAssemblyLayout.Create();
         CopyDependencyAssembly<System.Text.Json.JsonDocument>(layout.GameAssembliesDir);
-        var cacheDir = CreateTempCacheDir();
+        var cacheDir = layout.CacheDir;
         var cold = DispatchInspectionWithExtraArgs(
             "locate",
             "type",
@@ -2115,11 +2142,6 @@ public sealed class ToolCommandDispatcherTests
             Json: true);
     }
 
-    private static string CreateTempCacheDir()
-    {
-        return Path.Combine(Path.GetTempPath(), $"spirectl-cache-{Guid.NewGuid():N}");
-    }
-
     private static ToolCommandResult DispatchLocate(string assembliesDir, string cacheDir, string cacheMode)
     {
         return DispatchInspection("locate", "type", "DeckController", assembliesDir, cacheDir, cacheMode);
@@ -2178,7 +2200,7 @@ public sealed class ToolCommandDispatcherTests
     {
         var entryDir = Path.Combine(cacheDir, "metadata-catalog", "declarations", "assemblies");
         return Directory.Exists(entryDir)
-            ? Directory.EnumerateFiles(entryDir, "*.json").OrderBy(path => path, StringComparer.Ordinal).ToArray()
+            ? Directory.EnumerateFiles(entryDir, "*.json.gz").OrderBy(path => path, StringComparer.Ordinal).ToArray()
             : [];
     }
 
@@ -2186,7 +2208,7 @@ public sealed class ToolCommandDispatcherTests
     {
         var entryDir = Path.Combine(cacheDir, "metadata-catalog", "references");
         return Directory.Exists(entryDir)
-            ? Directory.EnumerateFiles(entryDir, "*.json").OrderBy(path => path, StringComparer.Ordinal).ToArray()
+            ? Directory.EnumerateFiles(entryDir, "*.json.gz").OrderBy(path => path, StringComparer.Ordinal).ToArray()
             : [];
     }
 
@@ -2204,7 +2226,7 @@ public sealed class ToolCommandDispatcherTests
     {
         return EnumerateDeclarationAssemblyEntryFiles(cacheDir).Single(path =>
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            using var document = ReadCompressedCacheEntry(path);
             return string.Equals(
                 document.RootElement.GetProperty("Assembly").GetProperty("AssemblyName").GetString(),
                 assemblyName,
@@ -2227,7 +2249,7 @@ public sealed class ToolCommandDispatcherTests
                 StringComparison.Ordinal));
         var entryKey = manifestAssembly.GetProperty("EntryKey").GetString();
         Assert.False(string.IsNullOrWhiteSpace(entryKey));
-        return Path.Combine(cacheDir, "metadata-catalog", "declarations", "assemblies", $"{entryKey}.json");
+        return Path.Combine(cacheDir, "metadata-catalog", "declarations", "assemblies", $"{entryKey}.json.gz");
     }
 
     private static void AssertValidDeclarationManifest(string cacheDir)
@@ -2243,11 +2265,27 @@ public sealed class ToolCommandDispatcherTests
     {
         Assert.All(EnumerateDeclarationAssemblyEntryFiles(cacheDir), entryPath =>
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(entryPath));
+            using var document = ReadCompressedCacheEntry(entryPath);
             var root = document.RootElement;
             Assert.True(root.TryGetProperty("Assembly", out _));
             Assert.True(root.TryGetProperty("Snapshot", out _));
         });
+    }
+
+    private static JsonDocument ReadCompressedCacheEntry(string path)
+    {
+        using var file = File.OpenRead(path);
+        using var gzip = new GZipStream(file, CompressionMode.Decompress);
+        return JsonDocument.Parse(gzip);
+    }
+
+    private static void AssertCompressedCacheEntry(string path)
+    {
+        using var document = ReadCompressedCacheEntry(path);
+        Assert.True(document.RootElement.TryGetProperty("Snapshot", out _));
+        var compressedBytes = new FileInfo(path).Length;
+        var jsonBytes = Encoding.UTF8.GetByteCount(document.RootElement.GetRawText());
+        Assert.True(compressedBytes * 2 < jsonBytes, $"Expected {compressedBytes} gzip bytes to be less than half of {jsonBytes} JSON bytes.");
     }
 
     private static void AssertJsonEquivalent(string expected, string actual)
@@ -2299,17 +2337,7 @@ public sealed class ToolCommandDispatcherTests
 
     private static void CorruptAssemblyCacheEntry(string cacheDir, string assemblyName)
     {
-        var entryPath = Directory
-            .EnumerateFiles(Path.Combine(cacheDir, "metadata-catalog", "declarations", "assemblies"), "*.json")
-            .Single(path =>
-            {
-                using var document = JsonDocument.Parse(File.ReadAllText(path));
-                return string.Equals(
-                    document.RootElement.GetProperty("Assembly").GetProperty("AssemblyName").GetString(),
-                    assemblyName,
-                    StringComparison.Ordinal);
-            });
-
+        var entryPath = FindDeclarationAssemblyEntryPath(cacheDir, assemblyName);
         File.WriteAllText(entryPath, "{ corrupt assembly entry");
     }
 
@@ -2669,6 +2697,8 @@ public sealed class ToolCommandDispatcherTests
         }
 
         public string GameAssembliesDir { get; }
+
+        public string CacheDir => Path.Combine(_root, "cache");
 
         public string? ModsDir { get; }
 
