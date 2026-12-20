@@ -48,6 +48,10 @@ public static class ModEntry
             new Sts2CompatibilityHookInstaller(Sts2CompatibilityReport.Process, logStream).Install(
                 nameof(Sts2KaiserCrabVisualHooks),
                 log => new Sts2KaiserCrabVisualHooks(Sts2EncounterVisualEventStore.Shared, log).Install());
+#if STS2_API_V113
+            // Every peer must know the co-op AutoSlay sync command before any bot announces itself.
+            Sts2AutoSlayCoopMode.InstallConsoleCommand();
+#endif
 
             _server = HostedBridgeServerFactory.Create(runtime, _host, endpoint);
             _server.StartAsync().GetAwaiter().GetResult();

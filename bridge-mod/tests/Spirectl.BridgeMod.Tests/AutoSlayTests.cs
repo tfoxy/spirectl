@@ -3,7 +3,6 @@
 extern alias Sts2Live;
 extern alias GodotLive;
 using Node = GodotLive::Godot.Node;
-using NonInteractiveMode = Sts2Live::MegaCrit.Sts2.Core.Helpers.NonInteractiveMode;
 using Sts2Live::MegaCrit.Sts2.Core.AutoSlay;
 using Sts2Live::MegaCrit.Sts2.Core.AutoSlay.Handlers;
 using Sts2Live::MegaCrit.Sts2.Core.AutoSlay.Helpers;
@@ -102,33 +101,55 @@ public sealed class AutoSlayTests
     }
 
 #if STS2_API_V113
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AttachedActionModePreservesPeerChecksumsAndRestoresStockMode(bool coop)
+    [Fact]
+    public void CoopModeSwitchesOnlyWhenEveryPlayerOfTheRunHasAnnouncedABot()
     {
-        var original = NonInteractiveMode.AutoSlayerCheck;
-        var botActive = false;
-        Func<bool> stock = () => botActive;
-        try
-        {
-            NonInteractiveMode.AutoSlayerCheck = stock;
-            using (new Sts2AutoSlayCoopHooks.InteractiveModeScope(coop))
-            {
-                Assert.False(NonInteractiveMode.AutoSlayerCheck());
-                botActive = true;
-                Assert.Equal(!coop, NonInteractiveMode.AutoSlayerCheck());
-                botActive = false;
-                Assert.False(NonInteractiveMode.AutoSlayerCheck());
-            }
-            Assert.Same(stock, NonInteractiveMode.AutoSlayerCheck);
-            botActive = true;
-            Assert.True(NonInteractiveMode.AutoSlayerCheck());
-        }
-        finally
-        {
-            NonInteractiveMode.AutoSlayerCheck = original;
-        }
+        var ledger = new Sts2AutoSlayCoopMode.Ledger();
+        var run = new object();
+        ulong[] players = [1, 1000];
+        Assert.False(ledger.AllHaveBots(run, players));
+        // Announcements arrive in queue order; one bot alone keeps the game's interactive mode.
+        ledger.Mark(run, 1, attached: true);
+        Assert.False(ledger.AllHaveBots(run, players));
+        ledger.Mark(run, 1000, attached: true);
+        Assert.True(ledger.AllHaveBots(run, players));
+        Assert.Equal(2, ledger.Count(run));
+        // Either bot detaching returns every peer to interactive mode at the same point.
+        ledger.Mark(run, 1000, attached: false);
+        Assert.False(ledger.AllHaveBots(run, players));
+        // A new run starts from an empty ledger.
+        ledger.Mark(run, 1000, attached: true);
+        var next = new object();
+        Assert.False(ledger.AllHaveBots(next, players));
+        ledger.Mark(next, 1, attached: true);
+        Assert.Equal(1, ledger.Count(next));
+        Assert.Equal(0, ledger.Count(run));
+        Assert.False(ledger.AllHaveBots(next, []));
+    }
+
+    [Theory]
+    [InlineData(new string[0], false)]
+    [InlineData(new[] { "on" }, true)]
+    [InlineData(new[] { "off" }, true)]
+    [InlineData(new[] { "maybe" }, false)]
+    [InlineData(new[] { "on", "extra" }, false)]
+    public void SyncConsoleCommandIsNetworkedAndValidatesItsArgument(string[] args, bool valid)
+    {
+        var cmd = new Sts2AutoSlaySyncConsoleCmd();
+        Assert.True(cmd.IsNetworked);
+        Assert.False(cmd.DebugOnly);
+        if (!valid) Assert.False(cmd.Process(null, args).success);
+    }
+
+    [Fact]
+    public void ConsoleTargetsResolveAgainstTheSelectedGameBuild()
+    {
+        var targets = Sts2AutoSlayCoopMode.ResolveConsoleTargets();
+        Assert.Equal(typeof(bool), Assert.Single(targets.Constructor.GetParameters()).ParameterType);
+        Assert.False(targets.Register.IsStatic);
+        Assert.Single(targets.Register.GetParameters());
+        Assert.True(targets.NodeInstance.IsStatic);
+        Assert.False(targets.NodeConsole.IsStatic);
     }
 
     [Fact]

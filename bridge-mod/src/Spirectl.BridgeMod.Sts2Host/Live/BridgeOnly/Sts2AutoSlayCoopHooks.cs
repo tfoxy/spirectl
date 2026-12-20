@@ -35,7 +35,7 @@ internal static class Sts2AutoSlayCoopHooks
     private static ulong _netId;
     private static Action? _onQuit;
     private static Sts2AutoSlayMapChoices? _mapChoices;
-    private static InteractiveModeScope? _interactiveMode;
+    private static bool _announced;
 
     internal static AutoSlayer? AttachedBot { get; private set; }
     internal static event Action<NProceedButton>? ProceedEnabled;
@@ -133,8 +133,13 @@ internal static class Sts2AutoSlayCoopHooks
         _seed = seed;
         _netId = netId;
         _onQuit = onQuit;
-        _interactiveMode = new InteractiveModeScope(!RunManager.Instance.IsSingleplayerOrFakeMultiplayer);
         AttachedBot = bot;
+        if (!RunManager.Instance.IsSingleplayerOrFakeMultiplayer)
+        {
+            Sts2AutoSlayCoopMode.Install();
+            Sts2AutoSlayCoopMode.Announce(attached: true);
+            _announced = true;
+        }
     }
 
     internal static void Detach()
@@ -143,28 +148,8 @@ internal static class Sts2AutoSlayCoopHooks
         _onQuit = null;
         _seed = null;
         _mapChoices = null;
-        _interactiveMode?.Dispose();
-        _interactiveMode = null;
-    }
-
-    internal sealed class InteractiveModeScope : IDisposable
-    {
-        private readonly Func<bool>? _previousCheck;
-
-        public InteractiveModeScope(bool coop)
-        {
-            if (!coop) return;
-            // Preserve normal action execution and checksum verification even when
-            // only one peer has attached its bot.
-            _previousCheck = NonInteractiveMode.AutoSlayerCheck;
-            NonInteractiveMode.AutoSlayerCheck = static () => false;
-        }
-
-        public void Dispose()
-        {
-            if (_previousCheck is not null)
-                NonInteractiveMode.AutoSlayerCheck = _previousCheck;
-        }
+        if (_announced) Sts2AutoSlayCoopMode.Announce(attached: false);
+        _announced = false;
     }
 
     private static void Install()

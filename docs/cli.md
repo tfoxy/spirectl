@@ -915,8 +915,11 @@ sts2 --instance qa-client --json dev autoslay start --current-run
 ```
 
 Attachment keeps the existing run and skips the launcher's profile unlocks. FastMode
-and tutorial settings still change. Co-op attachment keeps normal interactive action
-execution and checksum verification even while only one peer's bot is active.
+and tutorial settings still change. In co-op, every peer runs actions in the game's normal
+interactive mode until all players have an attached bot, then switches to AutoSlay's faster
+execution at the same point of the shared action queue; when any bot stops, every peer
+switches back. Bots announce themselves with the networked `spirectl-autoslay-sync` console
+command, which the bridge registers on every peer, so all peers need the bridge.
 Each co-op bot controls its local player, making card
 plays, potion uses, end-turn requests, combat self-buffs, purchases and card selections
 through the game's synchronized paths. Rewards, shops, rest sites and individual events
