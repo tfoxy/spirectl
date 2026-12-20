@@ -1,0 +1,16 @@
+{
+  "actFloor": 3,
+  "currentActIndex": 0,
+  "currentRun": true,
+  "lastLogLine": "Mock AutoSlay started.",
+  "localPlayerId": "p1",
+  "logFile": "mock-autoslay.log",
+  "message": "AutoSlay attached to the current run.",
+  "mode": "standard",
+  "outcome": null,
+  "roomType": "Monster",
+  "running": true,
+  "seed": "mock-seed",
+  "supportsCurrentRun": true,
+  "totalFloor": 3
+}

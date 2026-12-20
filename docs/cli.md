@@ -868,8 +868,8 @@ Supported predicates are:
 
 ### AutoSlay
 
-Start the game's built-in AutoSlay bot from the main menu of a running bridge-hosted game.
-It plays a single-player run automatically.
+Start the game's built-in AutoSlay bot from the main menu of a running bridge-hosted game,
+or attach it to a run already in progress.
 
 ```bash
 sts2 --instance qa --json dev autoslay start --seed QA123
@@ -877,26 +877,62 @@ sts2 --instance qa --json dev autoslay status
 sts2 --instance qa --json dev autoslay stop
 ```
 
-**Use an isolated instance (`--instance`).** Starting AutoSlay is dangerous to a real profile because
+**Use an isolated instance (`--instance`).** Starting a fresh AutoSlay run is dangerous to a real profile because
 it applies unlocks to the active profile, enables FastMode, disables first-time tutorials
 (FTUEs), and abandons the current saved run. The game exits when the run ends, on failure,
 or after `stop`. Save the returned log path before the bridge disconnects.
 
 Start accepts the following options.
 
-- `--seed <S>` selects the run seed. The game generates a random seed when omitted.
+- `--seed <S>` selects the run seed for a fresh run (random when omitted). When attached,
+  it seeds the bot's choices, defaults to the existing run seed, and is mixed with its local player's network ID.
 - `--run-mode <M>` selects `standard`, `blitz`, or `dread` (default `standard`).
   The global CLI `--mode` flag has its usual meaning.
 - `--log-file <P>` selects a file on the game host. Relative paths resolve from the
   game's working directory and an existing file is overwritten. The default is a
   unique file in the instance's user-data logs directory.
 - `--show-popups` requests visible popups.
+- `--current-run` attaches to a run in progress, leaving the game open when the bot finishes or stops.
+  The bot uses the existing run's game mode, so this flag conflicts with `--run-mode`.
 
 Supported game builds are v0.111.0 (seed and log file), v0.113.0 (also run mode),
-and v0.115.0 (also show popups). An unsupported option or a start outside the
-main menu returns an invalid-action error. A second start while AutoSlay is active
-also fails. If a blocking modal is visible, the error identifies it and gives
-dismissal guidance. The bridge can stop a bot it started.
+and v0.115.0 (also show popups). Attachment is supported on v0.113.0 and v0.115.0.
+On v0.111.0, `--current-run` returns a structured not-implemented error even when
+no run is active. The CLI checks the deployed bridge's advertised attachment
+support before starting the bot. Redeploy older bridges that omit this capability.
+A fresh start outside the main menu or an attachment without a run in progress returns
+an invalid-action error. Attachment is refused while a completed combat room is still current,
+including its rewards screen or map. Attach during the fight or after entering the next room.
+A second start while AutoSlay is active also fails. If a blocking modal is visible, the error
+identifies it and gives dismissal guidance. The bridge can stop a bot it started.
+
+For local co-op QA, join a run with two isolated instances (for example with the
+game's `-fastmp host_standard` and `-fastmp join` flags), then attach on both peers.
+
+```bash
+sts2 --instance qa-host --json dev autoslay start --current-run
+sts2 --instance qa-client --json dev autoslay start --current-run
+```
+
+Attachment keeps the existing run and skips the launcher's profile unlocks. FastMode
+and tutorial settings still change. Co-op attachment keeps normal interactive action
+execution and checksum verification even while only one peer's bot is active.
+Each co-op bot controls its local player, making card
+plays, potion uses, end-turn requests, combat self-buffs, purchases and card selections
+through the game's synchronized paths. Rewards, shops, rest sites and individual events
+are handled independently, and each bot randomly selects reachable map nodes and treasure
+relics. The game resolves competing votes and relic choices. In shared events the host's
+bot chooses and the guest's bot follows that choice. The bot skips rest-site options that
+require targeting another player (Mend).
+
+Each bot progresses as soon as its player can act. Co-op attachments allow at least ten
+minutes for individual waits and up to four hours for the run. The stock 30-second stall
+watchdog still detects local stalls while allowing the game's waits for other players.
+Use `status` and `stop` separately on each instance. An attached bot finishing or stopping
+leaves its game open and does not stop the other peer's bot.
+
+Single-player and fake-multiplayer attachments keep the stock card selector and combat
+loop. Fresh starts continue to use the stock single-player launcher and handlers.
 
 All three operations return the same JSON shape, with nullable fields for values
 that are unavailable. A successful start returns immediately after launching the bot.
@@ -912,24 +948,36 @@ that are unavailable. A successful start returns immediately after launching the
   "totalFloor": null,
   "roomType": null,
   "lastLogLine": "Starting run with seed=QA123",
+  "localPlayerId": null,
+  "currentRun": false,
+  "supportsCurrentRun": true,
+  "outcome": null,
   "message": "AutoSlay started. The game exits when the run ends."
 }
 ```
 
-`status` reads the game's active flag, the bridge-started seed, mode and log path,
+`status` reads the bot's activity, the bridge-started seed, mode and log path,
 the zero-based current act index, floors and room type when a run is present, and
 the last non-empty log line on request (null if the log is unreadable). `stop`
-requests cancellation, so the reported running flag may already be false while
-the game is shutting down. With no active bot, `stop` returns the inactive
+requests cancellation. For a fresh run, the reported running flag may already be
+false while the game is shutting down. An attachment stays running until the
+bot completes cleanup, after which another start is accepted. `currentRun`
+identifies the attachment mode, `supportsCurrentRun` reports whether the game build
+supports attachment (null from an older bridge), `localPlayerId` identifies the local player as in
+`state.run`, and `outcome` reports `completed` or `failed` from the attached bot's
+final log verdict, or `stopped` when cancellation was requested via `stop`
+(null until cleanup finishes). With no active bot, `stop` returns the inactive
 status. After game exit, inspect the log file directly. The final log line is
 `Run completed successfully with seed=…`
 or `Run failed with seed=…`. Cancellation via `stop` is logged as a failed run.
 
-For repeatable runs, use the same seed and profile state. The same seed produces
+For repeatable fresh single-player runs, use the same seed and profile state. The same seed produces
 the same map route and choices, but the room behind a `?` node can differ if
 the profile has changed between runs. The game presents rooms in a fixed order
 on a profile's first run. Start each run with a fresh or restored instance for
-a repeatable floor sequence.
+a repeatable floor sequence. In co-op, each bot's choice seed also depends on
+its local player's network ID, and the game's resolution of competing choices
+can depend on both players' actions.
 
 Run AutoSlay at 60 Hz or more. The bot waits about 10 seconds for the first room
 while asset preloading advances per frame. In one headless-compositor test at

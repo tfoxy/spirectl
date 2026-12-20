@@ -585,6 +585,7 @@ message AutoSlayAction {
   optional string mode = 3;
   optional string log_file = 4;
   bool show_popups = 5;
+  bool current_run = 6;
 }
 
 message AutoSlayResult {
@@ -597,4 +598,8 @@ message AutoSlayResult {
   optional int32 total_floor = 7;
   optional string room_type = 8;
   optional string last_log_line = 9;
+  optional string local_player_id = 10;
+  bool current_run = 11;
+  optional string outcome = 12;
+  optional bool supports_current_run = 13;
 }

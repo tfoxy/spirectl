@@ -1246,11 +1246,18 @@ impl StubBridgeService {
                 let has_start_options = action.seed.is_some()
                     || action.mode.is_some()
                     || action.log_file.is_some()
-                    || action.show_popups;
+                    || action.show_popups
+                    || action.current_run;
                 if operation != Some(proto::AutoSlayOperation::Start) && has_start_options {
                     Err(error(
                         proto::BridgeErrorCode::InvalidAction,
                         "autoslay options are only supported for start.",
+                        &[],
+                    ))
+                } else if action.current_run && action.mode.is_some() {
+                    Err(error(
+                        proto::BridgeErrorCode::InvalidAction,
+                        "autoslay --current-run is incompatible with --run-mode.",
                         &[],
                     ))
                 } else if [&action.seed, &action.mode, &action.log_file]
@@ -1274,6 +1281,7 @@ impl StubBridgeService {
                         &[],
                     ))
                 } else {
+                    let run = mock_scenario_has_run(scenario).then(|| mock_run(scenario));
                     let message = match operation {
                         Some(proto::AutoSlayOperation::Start) if state.autoslay.running => {
                             Err(error(
@@ -1283,7 +1291,16 @@ impl StubBridgeService {
                             ))
                         }
                         Some(proto::AutoSlayOperation::Start)
-                            if scenario != MockScenario::MainMenu =>
+                            if action.current_run && run.is_none() =>
+                        {
+                            Err(error(
+                                proto::BridgeErrorCode::InvalidAction,
+                                "autoslay --current-run requires a run in progress.",
+                                &[],
+                            ))
+                        }
+                        Some(proto::AutoSlayOperation::Start)
+                            if !action.current_run && scenario != MockScenario::MainMenu =>
                         {
                             Err(error(
                                 proto::BridgeErrorCode::InvalidAction,
@@ -1292,22 +1309,36 @@ impl StubBridgeService {
                             ))
                         }
                         Some(proto::AutoSlayOperation::Start) => {
+                            let (default_seed, default_mode) = match &run {
+                                Some(run) => (run.seed.clone(), run.game_mode.to_lowercase()),
+                                None => ("MOCK-SEED".into(), "standard".into()),
+                            };
                             state.autoslay = proto::AutoSlayResult {
                                 running: true,
-                                seed: action.seed.or_else(|| Some("MOCK-SEED".into())),
-                                mode: action.mode.or_else(|| Some("standard".into())),
+                                seed: action.seed.or(Some(default_seed)),
+                                mode: action.mode.or(Some(default_mode)),
                                 log_file: action
                                     .log_file
                                     .or_else(|| Some("mock-autoslay.log".into())),
                                 last_log_line: Some("Mock AutoSlay started.".into()),
+                                current_run: action.current_run,
                                 ..Default::default()
                             };
-                            Ok("AutoSlay started. The game exits when the run ends.")
+                            if action.current_run {
+                                Ok("AutoSlay attached to the current run.")
+                            } else {
+                                Ok("AutoSlay started. The game exits when the run ends.")
+                            }
                         }
                         Some(proto::AutoSlayOperation::Status) => Ok("AutoSlay status."),
                         Some(proto::AutoSlayOperation::Stop) if state.autoslay.running => {
                             state.autoslay.running = false;
-                            Ok("AutoSlay stop requested. The game will quit.")
+                            if state.autoslay.current_run {
+                                state.autoslay.outcome = Some("stopped".into());
+                                Ok("AutoSlay stop requested.")
+                            } else {
+                                Ok("AutoSlay stop requested. The game will quit.")
+                            }
                         }
                         Some(proto::AutoSlayOperation::Stop) => Ok("AutoSlay is inactive."),
                         _ => Err(error(
@@ -1317,6 +1348,14 @@ impl StubBridgeService {
                         )),
                     };
                     message.map(|message| {
+                        state.autoslay.supports_current_run = Some(true);
+                        if let Some(run) = run {
+                            state.autoslay.local_player_id = run.view.map(|view| view.player_id);
+                            state.autoslay.current_act_index = Some(run.current_act_index);
+                            state.autoslay.act_floor = Some(run.act_floor);
+                            state.autoslay.total_floor = Some(run.total_floor);
+                            state.autoslay.room_type = run.current_room.map(|room| room.room_type);
+                        }
                         let mut response = action_response(
                             &request.request_id,
                             proto::ActionKind::Autoslay,

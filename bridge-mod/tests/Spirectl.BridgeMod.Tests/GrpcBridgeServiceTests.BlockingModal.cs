@@ -88,15 +88,25 @@ public sealed partial class GrpcBridgeServiceTests
         var handler = new FixedActionHandler(ActionExecutionResult.Success("autoslay", SemanticActionKind.AutoSlay, "Started.",
             values: new Dictionary<string, string>
             {
-                ["running"] = "true", ["seed"] = "QA123", ["mode"] = "blitz", ["logFile"] = "/log",
-                ["currentActIndex"] = "0", ["actFloor"] = "3", ["totalFloor"] = "3",
-                ["roomType"] = "Monster", ["lastLogLine"] = "Started.",
+                ["running"] = "true",
+                ["seed"] = "QA123",
+                ["mode"] = "blitz",
+                ["logFile"] = "/log",
+                ["currentActIndex"] = "0",
+                ["actFloor"] = "3",
+                ["totalFloor"] = "3",
+                ["roomType"] = "Monster",
+                ["lastLogLine"] = "Started.",
             }));
         var result = ModalActionService(handler).HandleExecuteAction(new ActionRequest
         {
             Autoslay = new AutoSlayAction
             {
-                Operation = AutoSlayOperation.Start, Seed = "QA123", Mode = "blitz", LogFile = "/log", ShowPopups = true,
+                Operation = AutoSlayOperation.Start,
+                Seed = "QA123",
+                Mode = "blitz",
+                LogFile = "/log",
+                ShowPopups = true,
             },
         });
 
@@ -119,6 +129,37 @@ public sealed partial class GrpcBridgeServiceTests
         Assert.Equal(3, status.TotalFloor);
         Assert.Equal("Monster", status.RoomType);
         Assert.Equal("Started.", status.LastLogLine);
+        Assert.False(status.CurrentRun);
+        Assert.False(status.HasLocalPlayerId);
+        Assert.False(status.HasOutcome);
+        Assert.False(status.HasSupportsCurrentRun);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExecuteAutoSlayMapsCurrentRunAndVerdict(bool supportsCurrentRun)
+    {
+        var handler = new FixedActionHandler(ActionExecutionResult.Success("autoslay", SemanticActionKind.AutoSlay, "Completed.",
+            values: new Dictionary<string, string>
+            {
+                ["running"] = "false",
+                ["currentRun"] = "true",
+                ["localPlayerId"] = "p:1000",
+                ["outcome"] = "completed",
+                ["supportsCurrentRun"] = supportsCurrentRun.ToString(),
+            }));
+        var result = ModalActionService(handler).HandleExecuteAction(new ActionRequest
+        {
+            Autoslay = new AutoSlayAction { Operation = AutoSlayOperation.Start, CurrentRun = true },
+        });
+        Assert.Equal("True", handler.LastRequest!.Values!["currentRun"]);
+        Assert.True(result.Success.Autoslay.CurrentRun);
+        Assert.False(result.Success.Autoslay.Running);
+        Assert.Equal("p:1000", result.Success.Autoslay.LocalPlayerId);
+        Assert.Equal("completed", result.Success.Autoslay.Outcome);
+        Assert.True(result.Success.Autoslay.HasSupportsCurrentRun);
+        Assert.Equal(supportsCurrentRun, result.Success.Autoslay.SupportsCurrentRun);
     }
 
     [Fact]

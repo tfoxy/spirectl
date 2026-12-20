@@ -1574,6 +1574,7 @@ public sealed partial class BridgeRuntimeProtocolAdapter(BridgeRuntime runtime, 
                 _ => "invalid",
             },
             ["showPopups"] = action.ShowPopups.ToString(),
+            ["currentRun"] = action.CurrentRun.ToString(),
         };
         if (action.HasSeed) values["seed"] = action.Seed;
         if (action.HasMode) values["mode"] = action.Mode;
@@ -1592,6 +1593,10 @@ public sealed partial class BridgeRuntimeProtocolAdapter(BridgeRuntime runtime, 
         if (values.TryGetValue("totalFloor", out var totalFloor)) result.TotalFloor = int.Parse(totalFloor, System.Globalization.CultureInfo.InvariantCulture);
         if (values.TryGetValue("roomType", out var roomType)) result.RoomType = roomType;
         if (values.TryGetValue("lastLogLine", out var line)) result.LastLogLine = line;
+        if (values.TryGetValue("localPlayerId", out var playerId)) result.LocalPlayerId = playerId;
+        if (values.TryGetValue("currentRun", out var currentRun)) result.CurrentRun = bool.Parse(currentRun);
+        if (values.TryGetValue("outcome", out var outcome)) result.Outcome = outcome;
+        if (values.TryGetValue("supportsCurrentRun", out var supportsCurrentRun)) result.SupportsCurrentRun = bool.Parse(supportsCurrentRun);
         return result;
     }
 

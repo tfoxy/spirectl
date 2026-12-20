@@ -2,7 +2,10 @@ using System.Globalization;
 using System.Reflection;
 using Godot;
 using MegaCrit.Sts2.Core.AutoSlay;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using Spirectl.Sts2.Core.Actions;
 using Spirectl.Sts2.Core.State;
@@ -16,6 +19,17 @@ internal sealed class Sts2AutoSlayActionHandler
     private string? _seed;
     private string? _mode;
     private string? _logFile;
+    private string? _localPlayerId;
+    private bool _currentRun;
+    private bool _stopRequested;
+    private string? _outcome;
+
+    internal static bool SupportsCurrentRun =>
+#if STS2_API_V113
+        true;
+#else
+        false;
+#endif
 
     public ActionExecutionResult Execute(SemanticActionRequest request)
     {
@@ -29,19 +43,39 @@ internal sealed class Sts2AutoSlayActionHandler
             var showPopups = false;
             if (values.TryGetValue("showPopups", out var raw) && !bool.TryParse(raw, out showPopups))
                 return Invalid(request, "autoslay showPopups must be true or false.");
+            var currentRun = false;
+            if (values.TryGetValue("currentRun", out raw) && !bool.TryParse(raw, out currentRun))
+                return Invalid(request, "autoslay currentRun must be true or false.");
 
-            var validation = ValidateArguments(operation, seed, mode, logFile, showPopups);
+            var validation = ValidateArguments(operation, seed, mode, logFile, showPopups, currentRun);
             if (validation is not null)
                 return Invalid(request, validation);
 
             switch (operation)
             {
                 case "start":
+                    var run = currentRun && SupportsCurrentRun
+                        && RunManager.Instance is { IsInProgress: true, IsCleaningUp: false, IsGameOver: false, IsAbandoned: false } manager
+                        ? manager.DebugOnlyGetState() : null;
+                    if (currentRun && ValidateCurrentRun(run is not null) is { } refusal)
+                        return ActionExecutionResult.Failure(request.Kind, refusal.Code, refusal.Message);
                     if (AutoSlayer.IsActive || _bot is not null)
                         return Invalid(request, "AutoSlay is already running or the game is shutting down.");
-                    var screenError = ValidateStartScreen(new Sts2ScreenLocator().Locate(), Sts2BlockingModalResolver.ResolveLive()?.State);
+                    var screenError = ValidateStartScreen(currentRun ? null : new Sts2ScreenLocator().Locate(), Sts2BlockingModalResolver.ResolveLive()?.State, currentRun);
                     if (screenError is not null)
                         return Invalid(request, screenError);
+#if STS2_API_V113
+                    var player = run is null ? null : LocalContext.GetMe(run.Players);
+                    if (run is not null)
+                    {
+                        if (ValidateCurrentCombatRoom(run.CurrentRoom is CombatRoom { IsPreFinished: true }, CombatManager.Instance.IsInProgress) is { } combatRefusal)
+                            return Invalid(request, combatRefusal);
+                        if (player is null)
+                            return Invalid(request, "autoslay --current-run requires a local player.");
+                        mode = run.GameMode.ToString().ToLowerInvariant();
+                        seed ??= run.Rng.StringSeed;
+                    }
+#endif
                     var start = ResolveStart();
                     seed ??= SeedHelper.GetRandomSeed();
                     logFile = logFile is null
@@ -52,20 +86,45 @@ internal sealed class Sts2AutoSlayActionHandler
                         return Invalid(request, args.Error);
                     Directory.CreateDirectory(Path.GetDirectoryName(logFile)!);
                     var bot = new AutoSlayer();
-                    start.Invoke(bot, args.Arguments);
+#if STS2_API_V113
+                    if (currentRun)
+                        Sts2AutoSlayCoopHooks.Attach(bot, seed, player!.NetId, OnAttachedQuit);
+#endif
                     _bot = bot;
                     _seed = seed;
                     _mode = mode ?? "standard";
                     _logFile = logFile;
-                    return Status(request, "AutoSlay started. The game exits when the run ends.");
+                    _currentRun = currentRun;
+                    _stopRequested = false;
+                    _outcome = null;
+                    _localPlayerId = null;
+#if STS2_API_V113
+                    if (player is not null) _localPlayerId = Sts2CombatIds.PlayerId(player);
+#endif
+                    try
+                    {
+                        start.Invoke(bot, args.Arguments);
+                    }
+                    catch
+                    {
+#if STS2_API_V113
+                        if (currentRun) Sts2AutoSlayCoopHooks.Detach();
+#endif
+                        _bot = null;
+                        throw;
+                    }
+                    return Status(request, currentRun ? "AutoSlay attached to the current run." : "AutoSlay started. The game exits when the run ends.");
                 case "stop":
                     if (AutoSlayer.IsActive)
                     {
                         if (_bot is null)
                             return Invalid(request, "AutoSlay was started outside this bridge and cannot be stopped here.");
+                        _stopRequested = true;
                         _bot.Stop();
-                        return Status(request, "AutoSlay stop requested. The game will quit.");
+                        return Status(request, _currentRun ? "AutoSlay stop requested." : "AutoSlay stop requested. The game will quit.");
                     }
+                    if (_currentRun && _bot is not null)
+                        return Status(request, "AutoSlay is stopping.");
                     return Status(request, "AutoSlay is inactive.");
                 default:
                     return Status(request, "AutoSlay status.");
@@ -85,12 +144,14 @@ internal sealed class Sts2AutoSlayActionHandler
         }
     }
 
-    internal static string? ValidateArguments(string? operation, string? seed, string? mode, string? logFile, bool showPopups)
+    internal static string? ValidateArguments(string? operation, string? seed, string? mode, string? logFile, bool showPopups, bool currentRun = false)
     {
         if (operation is not ("start" or "status" or "stop"))
             return "autoslay requires start, status or stop.";
-        if (operation != "start" && (seed is not null || mode is not null || logFile is not null || showPopups))
+        if (operation != "start" && (seed is not null || mode is not null || logFile is not null || showPopups || currentRun))
             return "autoslay options are only supported for start.";
+        if (currentRun && mode is not null)
+            return "autoslay --current-run is incompatible with --run-mode.";
         if ((seed is not null && string.IsNullOrWhiteSpace(seed)) ||
             (mode is not null && string.IsNullOrWhiteSpace(mode)) ||
             (logFile is not null && string.IsNullOrWhiteSpace(logFile)))
@@ -98,11 +159,25 @@ internal sealed class Sts2AutoSlayActionHandler
         return null;
     }
 
-    internal static string? ValidateStartScreen(ScreenLocatorResult screen, StateBlockingModalSnapshot? modal)
+    internal static (ActionFailureCode Code, string Message)? ValidateCurrentRun(bool hasRun)
+    {
+        if (!SupportsCurrentRun)
+            return (ActionFailureCode.NotImplemented, "autoslay --current-run is not supported in this game build.");
+        if (!hasRun)
+            return (ActionFailureCode.InvalidAction, "autoslay --current-run requires a run in progress.");
+        return null;
+    }
+
+    internal static string? ValidateCurrentCombatRoom(bool isPreFinishedCombatRoom, bool combatInProgress) =>
+        isPreFinishedCombatRoom && !combatInProgress
+            ? "autoslay --current-run cannot attach to a combat room whose fight has ended; attach during the fight or after entering the next room."
+            : null;
+
+    internal static string? ValidateStartScreen(ScreenLocatorResult? screen, StateBlockingModalSnapshot? modal, bool currentRun = false)
     {
         if (modal is not null)
             return $"autoslay start is blocked by modal '{modal.Id}'; run `sts2 act dismiss-modal --modal {modal.Id} --button <button>` using a button id from state.blockingModal.buttons.";
-        if (screen is not { ScreenType: "main-menu" or Sts2SupportedScreenIds.MainMenuScreenId, Source: "active-screen" })
+        if (!currentRun && screen is not { ScreenType: "main-menu" or Sts2SupportedScreenIds.MainMenuScreenId, Source: "active-screen" })
             return "autoslay start requires the main menu.";
         return null;
     }
@@ -151,7 +226,13 @@ internal sealed class Sts2AutoSlayActionHandler
 
     private ActionExecutionResult Status(SemanticActionRequest request, string message)
     {
-        var values = new Dictionary<string, string> { ["running"] = AutoSlayer.IsActive.ToString() };
+        var values = new Dictionary<string, string>
+        {
+            ["running"] = (AutoSlayer.IsActive || (_currentRun && _bot is not null)).ToString(),
+            ["currentRun"] = _currentRun.ToString(),
+            ["supportsCurrentRun"] = SupportsCurrentRun.ToString(),
+        };
+        if (_outcome is not null) values["outcome"] = _outcome;
         if (_seed is not null) values["seed"] = _seed;
         if (_mode is not null) values["mode"] = _mode;
         if (_logFile is not null)
@@ -161,16 +242,45 @@ internal sealed class Sts2AutoSlayActionHandler
             if (line is not null) values["lastLogLine"] = line;
         }
 
+        var localPlayerId = _localPlayerId;
         if (RunManager.Instance?.IsInProgress == true && RunManager.Instance.DebugOnlyGetState() is { } run)
         {
+            if (LocalContext.GetMe(run.Players) is { } player) localPlayerId = Sts2CombatIds.PlayerId(player);
             values["currentActIndex"] = run.CurrentActIndex.ToString(CultureInfo.InvariantCulture);
             values["actFloor"] = run.ActFloor.ToString(CultureInfo.InvariantCulture);
             values["totalFloor"] = run.TotalFloor.ToString(CultureInfo.InvariantCulture);
             if (run.CurrentRoom is not null)
                 values["roomType"] = run.CurrentRoom.RoomType.ToString();
         }
+        if (localPlayerId is not null) values["localPlayerId"] = localPlayerId;
 
         return ActionExecutionResult.Success(request.RequestId, request.Kind, message, values: values);
+    }
+
+    private void OnAttachedQuit()
+    {
+        _outcome = ReadOutcome(_logFile!, _stopRequested);
+        _bot = null;
+    }
+
+    internal static string? ReadOutcome(string path, bool stopRequested = false)
+    {
+        if (stopRequested) return "stopped";
+        // The final verdict is written before the log closes. The process exit code may
+        // retain a previous run's failure when the game supports multiple attachments.
+        try
+        {
+            foreach (var line in File.ReadLines(path))
+            {
+                if (line.Contains(" [INFO] [AutoSlay] Run completed successfully with seed=", StringComparison.Ordinal))
+                    return "completed";
+                if (line.Contains(" [ERROR] [AutoSlay] Run failed with seed=", StringComparison.Ordinal))
+                    return "failed";
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return null;
     }
 
     internal static string? ReadLastLogLine(string path)

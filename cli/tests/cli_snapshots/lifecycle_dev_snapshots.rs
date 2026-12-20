@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn dev_autoslay_current_run_snapshot_matches() {
+    let config = write_raw_config("transport:\n  kind: mock\n  mockScenario: combat\n");
+    let response = run(&[
+        "sts2",
+        "--config",
+        config.path().to_str().expect("utf8 path"),
+        "--json",
+        "dev",
+        "autoslay",
+        "start",
+        "--current-run",
+    ]);
+    assert_snapshot(&response.stdout, "dev-autoslay-current-run.json");
+}
+
+#[test]
 fn game_detect_json_reports_resolved_live_bridge_layout() {
     let game_dir = tempfile::tempdir().expect("game dir");
     let assemblies_dir = game_dir.path().join("data_sts2_linux_x86_64");

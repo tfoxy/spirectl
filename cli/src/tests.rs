@@ -87,11 +87,16 @@ fn dev_autoslay_projects_mock_json_for_all_operations() {
     assert_eq!(start["logFile"], "/log");
     assert_eq!(start["lastLogLine"], "Mock AutoSlay started.");
     assert!(start["currentActIndex"].is_null());
+    assert_eq!(start["currentRun"], false);
+    assert_eq!(start["supportsCurrentRun"], true);
+    assert!(start["outcome"].is_null());
+    assert!(start["localPlayerId"].is_null());
     let default_start = run(&["start"]);
     assert_eq!(default_start["mode"], "standard");
     assert!(default_start["logFile"].is_string());
     let status = run(&["status"]);
     assert_eq!(status["running"], false);
+    assert_eq!(status["supportsCurrentRun"], true);
     assert!(status["seed"].is_null());
     assert!(status["mode"].is_null());
     assert!(status["logFile"].is_null());
@@ -103,6 +108,113 @@ fn dev_autoslay_projects_mock_json_for_all_operations() {
     assert_eq!(stop["running"], false);
     assert_eq!(stop["message"], "AutoSlay is inactive.");
     assert!(Cli::try_parse_from(["sts2", "dev", "autoslay", "status", "--seed", "QA123"]).is_err());
+}
+
+#[test]
+fn dev_autoslay_current_run_requires_a_run_and_conflicts_with_mode() {
+    assert!(
+        Cli::try_parse_from([
+            "sts2",
+            "dev",
+            "autoslay",
+            "start",
+            "--current-run",
+            "--run-mode",
+            "blitz"
+        ])
+        .is_err()
+    );
+    let config = tempfile::NamedTempFile::new().unwrap();
+    fs::write(
+        config.path(),
+        "transport:\n  kind: mock\nusageTracking:\n  enabled: false\n",
+    )
+    .unwrap();
+    let args = [
+        "sts2",
+        "--config",
+        config.path().to_str().unwrap(),
+        "--json",
+        "dev",
+        "autoslay",
+        "start",
+        "--current-run",
+    ];
+    let error = run_cli(Cli::parse_from(args)).unwrap_err();
+    assert_eq!(
+        error.payload["error"]["message"],
+        "autoslay --current-run requires a run in progress."
+    );
+
+    fs::write(
+        config.path(),
+        "transport:\n  kind: mock\n  mockScenario: combat\nusageTracking:\n  enabled: false\n",
+    )
+    .unwrap();
+    let response = run_cli(Cli::parse_from(args)).unwrap();
+    let result: Value = serde_json::from_str(&response.stdout).unwrap();
+    assert_eq!(result["currentRun"], true);
+    assert_eq!(result["supportsCurrentRun"], true);
+    assert_eq!(result["running"], true);
+    assert_eq!(result["seed"], "mock-seed");
+    assert_eq!(result["mode"], "standard");
+    assert_eq!(result["localPlayerId"], "p1");
+    assert_eq!(result["currentActIndex"], 0);
+    assert_eq!(result["actFloor"], 3);
+    assert_eq!(result["totalFloor"], 3);
+    assert_eq!(result["roomType"], "Monster");
+    assert!(result["outcome"].is_null());
+    assert_eq!(result["message"], "AutoSlay attached to the current run.");
+}
+
+#[test]
+fn autoslay_stub_preserves_attachment_status_and_accepts_restart() {
+    use bridge::proto::{
+        ActionRequest, AutoSlayAction, AutoSlayOperation, action_request, action_result,
+    };
+
+    let service = bridge::StubBridgeService::new(MockScenario::Combat);
+    let execute = |operation, current_run, mode| {
+        service
+            .execute_action(ActionRequest {
+                action: Some(action_request::Action::Autoslay(AutoSlayAction {
+                    operation: operation as i32,
+                    current_run,
+                    mode,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            })
+            .result
+            .unwrap()
+    };
+    let start = || execute(AutoSlayOperation::Start, true, None);
+    assert!(matches!(
+        execute(AutoSlayOperation::Start, true, Some("blitz".into())),
+        action_result::Result::Error(_)
+    ));
+    assert!(matches!(start(), action_result::Result::Success(_)));
+    assert!(matches!(start(), action_result::Result::Error(_)));
+    let action_result::Result::Success(status) = execute(AutoSlayOperation::Status, false, None)
+    else {
+        panic!("status failed");
+    };
+    let status = status.autoslay.unwrap();
+    assert!(status.current_run && status.running);
+    let action_result::Result::Success(stop) = execute(AutoSlayOperation::Stop, false, None) else {
+        panic!("stop failed");
+    };
+    assert_eq!(stop.message, "AutoSlay stop requested.");
+    let stop = stop.autoslay.unwrap();
+    assert!(stop.current_run);
+    assert!(!stop.running);
+    assert_eq!(stop.outcome.as_deref(), Some("stopped"));
+    let action_result::Result::Success(restart) = start() else {
+        panic!("restart failed");
+    };
+    let restart = restart.autoslay.unwrap();
+    assert!(restart.running);
+    assert_eq!(restart.outcome, None);
 }
 
 #[test]

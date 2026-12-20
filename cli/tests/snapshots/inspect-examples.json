@@ -293,17 +293,22 @@
     {
       "command": "dev autoslay",
       "example": "sts2 --instance qa --json dev autoslay start --seed QA123",
-      "summary": "Start, inspect or stop the game's AutoSlay bot in an isolated instance. The game exits at run end or on stop."
+      "summary": "Start, inspect or stop the game's AutoSlay bot in an isolated instance. Attach to an existing run with --current-run to leave the game open."
+    },
+    {
+      "command": "dev autoslay",
+      "example": "sts2 --instance qa --json dev autoslay start --current-run",
+      "summary": "Start, inspect or stop the game's AutoSlay bot in an isolated instance. Attach to an existing run with --current-run to leave the game open."
     },
     {
       "command": "dev autoslay",
       "example": "sts2 --instance qa --json dev autoslay status",
-      "summary": "Start, inspect or stop the game's AutoSlay bot in an isolated instance. The game exits at run end or on stop."
+      "summary": "Start, inspect or stop the game's AutoSlay bot in an isolated instance. Attach to an existing run with --current-run to leave the game open."
     },
     {
       "command": "dev autoslay",
       "example": "sts2 --instance qa --json dev autoslay stop",
-      "summary": "Start, inspect or stop the game's AutoSlay bot in an isolated instance. The game exits at run end or on stop."
+      "summary": "Start, inspect or stop the game's AutoSlay bot in an isolated instance. Attach to an existing run with --current-run to leave the game open."
     },
     {
       "command": "dev tutorials",

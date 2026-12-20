@@ -943,7 +943,7 @@ pub struct VisualPreflightArgs {
 
 #[derive(Debug, Clone, Args)]
 #[command(
-    about = "Control the game's AutoSlay bot. Use an isolated --instance: start abandons saves, unlocks the active profile, enables FastMode and disables tutorials. The game quits at run end or on stop."
+    about = "Control the game's AutoSlay bot. Use an isolated --instance. A fresh start abandons saves, unlocks the active profile and quits at run end or on stop. With --current-run it attaches to an existing run and leaves the game open."
 )]
 pub struct DevAutoSlayCommand {
     #[command(subcommand)]
@@ -952,22 +952,25 @@ pub struct DevAutoSlayCommand {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum DevAutoSlaySubcommand {
-    /// Start at the main menu. Dangerous to the active profile: abandons the current run, applies unlocks, enables FastMode and disables FTUEs. Use --instance. The game exits at run end.
+    /// Start a fresh run from the main menu, or attach to the current run. Use --instance. Enables FastMode and disables FTUEs. A fresh start abandons the previous run, applies unlocks and quits at run end.
     Start(DevAutoSlayStartArgs),
     /// Read the bot's current status and last non-empty log line.
     Status,
-    /// Stop the bot; the game then quits.
+    /// Stop the bot. A fresh-run bot quits the game.
     Stop,
 }
 
 #[derive(Debug, Clone, Args)]
 pub struct DevAutoSlayStartArgs {
-    /// Run seed (random when omitted).
+    /// Seed (random for a fresh run, the existing run seed for --current-run when omitted).
     #[arg(long)]
     pub seed: Option<String>,
     /// AutoSlay mode: standard, blitz or dread (requires a game build with mode support).
     #[arg(long)]
     pub run_mode: Option<String>,
+    /// Attach to the run in progress and leave the game open at run end or on stop.
+    #[arg(long, conflicts_with = "run_mode")]
+    pub current_run: bool,
     /// Log file path on the game host (overwritten if present). Defaults to an instance-owned log.
     #[arg(long)]
     pub log_file: Option<String>,

@@ -75,6 +75,7 @@ pub(crate) fn handle_dev(
                     mode: args.run_mode,
                     log_file: args.log_file,
                     show_popups: args.show_popups,
+                    current_run: args.current_run,
                 },
                 DevAutoSlaySubcommand::Status => AutoSlayAction {
                     operation: AutoSlayOperation::Status as i32,
@@ -85,20 +86,9 @@ pub(crate) fn handle_dev(
                     ..Default::default()
                 },
             };
-            let response = bridge_client(context)
-                .execute_action(bridge::proto::ActionRequest {
-                    request_id: "cli-dev-autoslay".to_string(),
-                    action: Some(bridge::proto::action_request::Action::Autoslay(action)),
-                    ..Default::default()
-                })
-                .map_err(AppError::bridge)?;
-            let result = response.autoslay.ok_or_else(|| {
-                AppError::bridge(bridge::proto::BridgeError {
-                    code: bridge::proto::BridgeErrorCode::RuntimeFailure as i32,
-                    message: "Bridge returned no AutoSlay result.".to_string(),
-                    ..Default::default()
-                })
-            })?;
+            let client = bridge_client(context);
+            let (result, message) =
+                execute_autoslay(action, |request| client.execute_action(request))?;
             render_value_success(
                 json!({
                     "running": result.running,
@@ -110,7 +100,11 @@ pub(crate) fn handle_dev(
                     "totalFloor": result.total_floor,
                     "roomType": result.room_type,
                     "lastLogLine": result.last_log_line,
-                    "message": response.message,
+                    "localPlayerId": result.local_player_id,
+                    "currentRun": result.current_run,
+                    "supportsCurrentRun": result.supports_current_run,
+                    "outcome": result.outcome,
+                    "message": message,
                 }),
                 context.json_output,
             )
@@ -502,6 +496,65 @@ fn runtime_transition_blocker_json(blocker: &bridge::proto::RuntimeTransitionBlo
         "running": blocker.running,
         "infinite": blocker.infinite,
     })
+}
+
+fn execute_autoslay(
+    action: bridge::proto::AutoSlayAction,
+    mut execute: impl FnMut(
+        bridge::proto::ActionRequest,
+    ) -> Result<bridge::proto::ActionResponse, bridge::proto::BridgeError>,
+) -> Result<(bridge::proto::AutoSlayResult, String), AppError> {
+    use bridge::proto::{AutoSlayAction, AutoSlayOperation, BridgeError, BridgeErrorCode};
+
+    let mut send = |action, request_id: &str| {
+        let response = execute(bridge::proto::ActionRequest {
+            request_id: request_id.to_string(),
+            action: Some(bridge::proto::action_request::Action::Autoslay(action)),
+            ..Default::default()
+        })
+        .map_err(AppError::bridge)?;
+        let result = response.autoslay.ok_or_else(|| {
+            AppError::bridge(BridgeError {
+                code: BridgeErrorCode::RuntimeFailure as i32,
+                message: "Bridge returned no AutoSlay result.".to_string(),
+                ..Default::default()
+            })
+        })?;
+        Ok::<_, AppError>((result, response.message))
+    };
+
+    if action.operation == AutoSlayOperation::Start as i32 && action.current_run {
+        // Older bridges ignore current_run and may abandon a saved run on start.
+        let (status, _) = send(
+            AutoSlayAction {
+                operation: AutoSlayOperation::Status as i32,
+                ..Default::default()
+            },
+            "cli-dev-autoslay-preflight",
+        )?;
+        if status.supports_current_run == Some(false) {
+            return Err(AppError::bridge(BridgeError {
+                code: BridgeErrorCode::NotImplemented as i32,
+                message: "autoslay --current-run is not supported in this game build.".to_string(),
+                ..Default::default()
+            }));
+        }
+        if status.supports_current_run.is_none() {
+            return Err(AppError::bridge(BridgeError {
+                code: BridgeErrorCode::NotImplemented as i32,
+                message: "The deployed bridge does not advertise --current-run support. Redeploy it with `sts2 game install-bridge`.".to_string(),
+                ..Default::default()
+            }));
+        }
+        if status.current_act_index.is_none() {
+            return Err(AppError::bridge(BridgeError {
+                code: BridgeErrorCode::InvalidAction as i32,
+                message: "autoslay --current-run requires a run in progress.".to_string(),
+                ..Default::default()
+            }));
+        }
+    }
+    send(action, "cli-dev-autoslay")
 }
 
 pub(crate) fn handle_game(
@@ -1871,6 +1924,118 @@ pub(crate) fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
     let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     i64::from(era * 146_097 + doe - 719_468)
+}
+
+#[cfg(test)]
+mod autoslay_tests {
+    use super::*;
+    use bridge::proto::{
+        ActionRequest, ActionResponse, AutoSlayAction, AutoSlayOperation, BridgeError,
+        action_request, action_result,
+    };
+
+    fn legacy_autoslay_bridge(
+        service: &bridge::StubBridgeService,
+        mut request: ActionRequest,
+    ) -> Result<ActionResponse, BridgeError> {
+        if let Some(action_request::Action::Autoslay(action)) = &mut request.action {
+            action.current_run = false;
+        }
+        match service.execute_action(request).result.unwrap() {
+            action_result::Result::Success(mut response) => {
+                if let Some(result) = &mut response.autoslay {
+                    result.local_player_id = None;
+                    result.supports_current_run = None;
+                }
+                Ok(response)
+            }
+            action_result::Result::Error(error) => Err(error),
+        }
+    }
+
+    #[test]
+    fn autoslay_current_run_refuses_legacy_bridge_on_main_menu() {
+        let service = bridge::StubBridgeService::new(crate::MockScenario::MainMenu);
+        let error = execute_autoslay(
+            AutoSlayAction {
+                operation: AutoSlayOperation::Start as i32,
+                current_run: true,
+                ..Default::default()
+            },
+            |request| legacy_autoslay_bridge(&service, request),
+        )
+        .unwrap_err();
+        assert_eq!(error.payload["error"]["code"], "not_implemented");
+        assert!(
+            error.payload["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("sts2 game install-bridge")
+        );
+        let (status, _) = execute_autoslay(
+            AutoSlayAction {
+                operation: AutoSlayOperation::Status as i32,
+                ..Default::default()
+            },
+            |request| legacy_autoslay_bridge(&service, request),
+        )
+        .unwrap();
+        assert!(!status.running);
+    }
+
+    #[test]
+    fn autoslay_current_run_refuses_legacy_bridge_with_run() {
+        let service = bridge::StubBridgeService::new(crate::MockScenario::Combat);
+        let error = execute_autoslay(
+            AutoSlayAction {
+                operation: AutoSlayOperation::Start as i32,
+                current_run: true,
+                ..Default::default()
+            },
+            |request| legacy_autoslay_bridge(&service, request),
+        )
+        .unwrap_err();
+        assert_eq!(error.payload["error"]["code"], "not_implemented");
+        assert!(
+            error.payload["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("sts2 game install-bridge")
+        );
+    }
+
+    #[test]
+    fn autoslay_current_run_checks_build_support_before_run_presence() {
+        for scenario in [crate::MockScenario::MainMenu, crate::MockScenario::Combat] {
+            let service = bridge::StubBridgeService::new(scenario);
+            let error = execute_autoslay(
+                AutoSlayAction {
+                    operation: AutoSlayOperation::Start as i32,
+                    current_run: true,
+                    ..Default::default()
+                },
+                |request| {
+                    let Some(action_request::Action::Autoslay(action)) = &request.action else {
+                        panic!("expected AutoSlay request");
+                    };
+                    assert_eq!(action.operation, AutoSlayOperation::Status as i32);
+                    let action_result::Result::Success(mut response) =
+                        service.execute_action(request).result.unwrap()
+                    else {
+                        panic!("expected successful status");
+                    };
+                    response.autoslay.as_mut().unwrap().supports_current_run = Some(false);
+                    Ok(response)
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.payload["error"]["code"], "not_implemented");
+            assert_eq!(
+                error.payload["error"]["message"],
+                "autoslay --current-run is not supported in this game build."
+            );
+        }
+    }
 }
 
 #[cfg(test)]
