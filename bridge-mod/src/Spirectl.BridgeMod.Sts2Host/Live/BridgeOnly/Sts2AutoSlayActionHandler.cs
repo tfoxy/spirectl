@@ -5,6 +5,7 @@ using MegaCrit.Sts2.Core.AutoSlay;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using Spirectl.Sts2.Core.Actions;
@@ -86,6 +87,14 @@ internal sealed class Sts2AutoSlayActionHandler
                         return Invalid(request, args.Error);
                     Directory.CreateDirectory(Path.GetDirectoryName(logFile)!);
                     var bot = new AutoSlayer();
+                    try
+                    {
+                        Sts2AutoSlayDeckEnchantScreenHandler.Register(bot);
+                    }
+                    catch (NotSupportedException ex)
+                    {
+                        Log.Warn($"spirectl: AutoSlay enchant screen override unavailable: {ex.Message}");
+                    }
 #if STS2_API_V113
                     if (currentRun)
                         Sts2AutoSlayCoopHooks.Attach(bot, seed, player!.NetId, OnAttachedQuit);

@@ -1,17 +1,20 @@
 #if ENABLE_STS2_LIVE_HOST
-#if STS2_API_V113
 extern alias Sts2Live;
+#if STS2_API_V113
 extern alias GodotLive;
-using Node = GodotLive::Godot.Node;
+#endif
 using Sts2Live::MegaCrit.Sts2.Core.AutoSlay;
 using Sts2Live::MegaCrit.Sts2.Core.AutoSlay.Handlers;
+using Sts2Live::MegaCrit.Sts2.Core.Models;
+using Sts2Live::MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
+#if STS2_API_V113
+using Node = GodotLive::Godot.Node;
 using Sts2Live::MegaCrit.Sts2.Core.AutoSlay.Helpers;
 using Sts2Live::MegaCrit.Sts2.Core.AutoSlay.Navigation;
 using Sts2Live::MegaCrit.Sts2.Core.Combat;
 using Sts2Live::MegaCrit.Sts2.Core.Entities.Cards;
 using Sts2Live::MegaCrit.Sts2.Core.Events;
 using Sts2Live::MegaCrit.Sts2.Core.Map;
-using Sts2Live::MegaCrit.Sts2.Core.Models;
 using Sts2Live::MegaCrit.Sts2.Core.Models.Relics;
 using Sts2Live::MegaCrit.Sts2.Core.Multiplayer.Game;
 using Sts2Live::MegaCrit.Sts2.Core.Nodes.CommonUi;
@@ -492,6 +495,71 @@ public sealed class AutoSlayTests
         Assert.True(picks.Distinct().Count() > 1);
     }
 #endif
+
+    [Fact]
+    public void EnchantTargetsResolveAndReplaceTheStockHandler()
+    {
+        var targets = Sts2AutoSlayDeckEnchantScreenHandler.ResolveTargets();
+        Assert.False(targets.ScreenHandlers.IsStatic);
+        Assert.Equal(typeof(Dictionary<Type, IScreenHandler>), targets.ScreenHandlers.FieldType);
+        Assert.False(targets.SelectedCards.IsStatic);
+        Assert.Equal(typeof(HashSet<CardModel>), targets.SelectedCards.FieldType);
+
+        var bot = new AutoSlayer();
+        var handlers = Assert.IsType<Dictionary<Type, IScreenHandler>>(targets.ScreenHandlers.GetValue(bot));
+        var screenType = typeof(NDeckEnchantSelectScreen);
+        var stock = handlers[screenType];
+        Sts2AutoSlayDeckEnchantScreenHandler.Register(bot);
+        Assert.NotSame(stock, handlers[screenType]);
+        Assert.IsType<Sts2AutoSlayDeckEnchantScreenHandler>(handlers[screenType]);
+    }
+
+    [Theory]
+    [InlineData(true, false, 0, false)]
+    [InlineData(true, false, 2, false)]
+    [InlineData(true, true, 0, false)]
+    [InlineData(false, true, 2, false)]
+    [InlineData(true, true, 2, true)]
+    public void EnchantPreviewRequiresVisiblePopulatedSelection(
+        bool previewVisible, bool previewPopulated, int selectedCount, bool expected) =>
+        Assert.Equal(expected, Sts2AutoSlayDeckEnchantScreenHandler.IsPreviewReady(previewVisible, previewPopulated, selectedCount));
+
+    [Theory]
+    [InlineData(0, 3, 14, 0, false, false, 3, false)]
+    [InlineData(3, 3, 14, 0, false, false, 3, false)]
+    [InlineData(0, 3, 2, 0, false, false, 2, true)]
+    [InlineData(0, 3, 1, 0, false, false, 1, true)]
+    [InlineData(0, 3, 14, 1, false, false, 3, false)]
+    [InlineData(0, 3, 14, 2, true, true, 2, false)]
+    [InlineData(0, 3, 14, 0, true, false, 3, false)]
+    [InlineData(0, 3, 2, 0, true, false, 2, true)]
+    [InlineData(0, 3, 1, 0, true, false, 1, true)]
+    [InlineData(0, 1, 14, 0, true, false, 1, false)]
+    public void EnchantPicksUnselectedCardsUntilPreviewOrExhaustion(
+        int min, int max, int cardCount, int initiallySelected, bool previewVisible, bool previewPopulated,
+        int expectedSelected, bool needsMainConfirm)
+    {
+        var cards = Enumerable.Range(0, cardCount).ToArray();
+        var selected = cards.Take(initiallySelected).ToHashSet();
+        bool PreviewReady() => Sts2AutoSlayDeckEnchantScreenHandler.IsPreviewReady(previewVisible, previewPopulated, selected.Count);
+        while (true)
+        {
+            var candidates = Sts2AutoSlayDeckEnchantScreenHandler.PickCandidates(PreviewReady(), cards, selected);
+            if (candidates.Length == 0)
+                break;
+            Assert.Equal(cards.Where(card => !selected.Contains(card)), candidates);
+            Assert.True(selected.Add(candidates[0]));
+            if (selected.Count == max)
+            {
+                previewVisible = true;
+                previewPopulated = true;
+            }
+        }
+
+        Assert.Equal(expectedSelected, selected.Count);
+        Assert.Equal(needsMainConfirm, !PreviewReady());
+        Assert.InRange(selected.Count, min, max);
+    }
 
     [Theory]
     [InlineData("12:00:00.000 [INFO] [AutoSlay] Run completed successfully with seed=QA123", false, "completed")]

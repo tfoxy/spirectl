@@ -935,7 +935,9 @@ Use `status` and `stop` separately on each instance. An attached bot finishing o
 leaves its game open and does not stop the other peer's bot.
 
 Single-player and fake-multiplayer attachments keep the stock card selector and combat
-loop. Fresh starts continue to use the stock single-player launcher and handlers.
+loop. Fresh starts continue to use the stock single-player launcher and auto-selection.
+When the enchant screen is shown (co-op attach, or a screen already open at attach),
+the bot fills the selection up to the screen's limit, including screens that allow zero picks.
 
 All three operations return the same JSON shape, with nullable fields for values
 that are unavailable. A successful start returns immediately after launching the bot.
