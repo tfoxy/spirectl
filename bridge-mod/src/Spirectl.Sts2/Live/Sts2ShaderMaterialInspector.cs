@@ -1,4 +1,5 @@
 using Godot;
+using Spirectl.Sts2.Core.SceneInspection;
 
 namespace Spirectl.Sts2.Live;
 
@@ -47,7 +48,7 @@ internal static class Sts2ShaderMaterialInspector
             return new Sts2ShaderParameterInspectionResult([], []);
         }
 
-        var uniforms = ShaderUniforms(shader)
+        var uniforms = ShaderUniforms(shader, includeExtendedKinds)
             .DistinctBy(uniform => uniform.Name, StringComparer.Ordinal)
             .Take(limit)
             .ToArray();
@@ -99,7 +100,7 @@ internal static class Sts2ShaderMaterialInspector
         return Sts2LiveIntrospection.InvokeMethod(material, "GetShaderParameter", parameterName);
     }
 
-    private static IEnumerable<ShaderUniformInfo> ShaderUniforms(Resource shader)
+    private static IEnumerable<ShaderUniformInfo> ShaderUniforms(Resource shader, bool includeExtendedKinds)
     {
         var byName = new Dictionary<string, ShaderUniformInfo>(StringComparer.Ordinal);
         foreach (var uniform in ShaderUniformsFromNative(shader))
@@ -107,7 +108,7 @@ internal static class Sts2ShaderMaterialInspector
             byName.TryAdd(uniform.Name, uniform);
         }
 
-        foreach (var name in ShaderUniformNamesFromCode(shader))
+        foreach (var name in ShaderUniformNamesFromCode(shader, includeExtendedKinds))
         {
             byName.TryAdd(name, new ShaderUniformInfo(name, null));
         }
@@ -162,7 +163,7 @@ internal static class Sts2ShaderMaterialInspector
         }
     }
 
-    private static IEnumerable<string> ShaderUniformNamesFromCode(Resource shader)
+    private static IEnumerable<string> ShaderUniformNamesFromCode(Resource shader, bool includeExtendedKinds)
     {
         var code = ReadProperty(shader, "Code")?.ToString();
         if (string.IsNullOrWhiteSpace(code))
@@ -181,6 +182,12 @@ internal static class Sts2ShaderMaterialInspector
             var beforeSemicolon = trimmed.Split(';', 2)[0];
             var beforeHint = beforeSemicolon.Split(':', 2)[0];
             var beforeDefault = beforeHint.Split('=', 2)[0];
+            // Array sizes may be expressions with spaces. The material lookup needs only the uniform name.
+            var arraySize = includeExtendedKinds ? beforeDefault.IndexOf('[') : -1;
+            if (arraySize >= 0)
+            {
+                beforeDefault = beforeDefault[..arraySize];
+            }
             var parts = beforeDefault.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length >= 3)
             {
@@ -332,10 +339,8 @@ internal static class Sts2ShaderMaterialInspector
         }
     }
 
-    // Flatten a numeric/vector packed (or generic) array uniform into a flat double list. The kind names the
-    // element type so a native client recovers the stride (vector3Array→3, vector4Array→4, vector2Array→2,
-    // float/intArray→1); the web ignores these kinds. Returns false for arrays whose element type is not numeric.
-    private static bool TryDescribeArrayShaderParameter(
+    // The wire kind identifies the stride of each flattened array element.
+    internal static bool TryDescribeArrayShaderParameter(
         string name,
         Variant value,
         out Sts2ShaderParameterValue parameter)
@@ -343,47 +348,31 @@ internal static class Sts2ShaderMaterialInspector
         parameter = default!;
         switch (value.VariantType)
         {
+            case Variant.Type.Array:
+                using (var items = value.AsGodotArray())
+                {
+                    return TryDescribeGenericVectorArray(name, items, out parameter);
+                }
+            case Variant.Type.PackedVector2Array:
+            {
+                var items = value.AsVector2Array();
+                return TryDescribeVectorArray(name, "vector2Array", items.Length, 2, i => Components(items[i]), out parameter);
+            }
             case Variant.Type.PackedVector3Array:
             {
                 var items = value.AsVector3Array();
-                var flat = new double[items.Length * 3];
-                for (var i = 0; i < items.Length; i++)
-                {
-                    flat[i * 3] = items[i].X;
-                    flat[i * 3 + 1] = items[i].Y;
-                    flat[i * 3 + 2] = items[i].Z;
-                }
-
-                parameter = new(name, "vector3Array", NumberArrayValue: flat);
-                return true;
+                return TryDescribeVectorArray(name, "vector3Array", items.Length, 3, i => Components(items[i]), out parameter);
+            }
+            case Variant.Type.PackedVector4Array:
+            {
+                var items = value.AsVector4Array();
+                return TryDescribeVectorArray(name, "vector4Array", items.Length, 4, i => Components(items[i]), out parameter);
             }
             case Variant.Type.PackedColorArray:
             {
                 var items = value.AsColorArray();
-                var flat = new double[items.Length * 4];
-                for (var i = 0; i < items.Length; i++)
-                {
-                    flat[i * 4] = items[i].R;
-                    flat[i * 4 + 1] = items[i].G;
-                    flat[i * 4 + 2] = items[i].B;
-                    flat[i * 4 + 3] = items[i].A;
-                }
-
-                parameter = new(name, "vector4Array", NumberArrayValue: flat);
-                return true;
-            }
-            case Variant.Type.PackedVector2Array:
-            {
-                var items = value.AsVector2Array();
-                var flat = new double[items.Length * 2];
-                for (var i = 0; i < items.Length; i++)
-                {
-                    flat[i * 2] = items[i].X;
-                    flat[i * 2 + 1] = items[i].Y;
-                }
-
-                parameter = new(name, "vector2Array", NumberArrayValue: flat);
-                return true;
+                return TryDescribeVectorArray(name, "vector4Array", items.Length, 4,
+                    i => (items[i].R, items[i].G, items[i].B, items[i].A), out parameter);
             }
             case Variant.Type.PackedFloat32Array:
             {
@@ -391,6 +380,10 @@ internal static class Sts2ShaderMaterialInspector
                 var flat = new double[items.Length];
                 for (var i = 0; i < items.Length; i++)
                 {
+                    if (!float.IsFinite(items[i]))
+                    {
+                        return false;
+                    }
                     flat[i] = items[i];
                 }
 
@@ -400,7 +393,11 @@ internal static class Sts2ShaderMaterialInspector
             case Variant.Type.PackedFloat64Array:
             {
                 var items = value.AsFloat64Array();
-                parameter = new(name, "floatArray", NumberArrayValue: [.. items]);
+                if (!Array.TrueForAll(items, double.IsFinite))
+                {
+                    return false;
+                }
+                parameter = new(name, "floatArray", NumberArrayValue: items);
                 return true;
             }
             case Variant.Type.PackedInt32Array:
@@ -431,6 +428,64 @@ internal static class Sts2ShaderMaterialInspector
                 return false;
         }
     }
+
+    private static bool TryDescribeGenericVectorArray(
+        string name,
+        Godot.Collections.Array items,
+        out Sts2ShaderParameterValue parameter)
+    {
+        parameter = default!;
+        var count = items.Count;
+        if (count == 0)
+        {
+            return false;
+        }
+
+        using var first = items[0];
+        var elementType = first.VariantType;
+        var (kind, stride) = elementType switch
+        {
+            Variant.Type.Vector2 => ("vector2Array", 2),
+            Variant.Type.Vector3 => ("vector3Array", 3),
+            Variant.Type.Vector4 => ("vector4Array", 4),
+            _ => (string.Empty, 0),
+        };
+        return stride != 0 && TryDescribeVectorArray(name, kind, count, stride, ReadElement, out parameter);
+
+        (double X, double Y, double Z, double W)? ReadElement(int index)
+        {
+            using var item = items[index];
+            if (item.VariantType != elementType)
+            {
+                return null;
+            }
+
+            return elementType switch
+            {
+                Variant.Type.Vector2 => Components(item.AsVector2()),
+                Variant.Type.Vector3 => Components(item.AsVector3()),
+                Variant.Type.Vector4 => Components(item.AsVector4()),
+                _ => null,
+            };
+        }
+    }
+
+    private static bool TryDescribeVectorArray(
+        string name,
+        string kind,
+        int count,
+        int stride,
+        Func<int, (double X, double Y, double Z, double W)?> readElement,
+        out Sts2ShaderParameterValue parameter)
+    {
+        var flat = Sts2ShaderVectorArray.Flatten(count, stride, readElement);
+        parameter = flat is null ? default! : new(name, kind, NumberArrayValue: flat);
+        return flat is not null;
+    }
+
+    private static (double, double, double, double) Components(Vector2 value) => (value.X, value.Y, 0, 0);
+    private static (double, double, double, double) Components(Vector3 value) => (value.X, value.Y, value.Z, 0);
+    private static (double, double, double, double) Components(Vector4 value) => (value.X, value.Y, value.Z, value.W);
 
     private static string? VariantString(Variant value)
         => value.VariantType switch

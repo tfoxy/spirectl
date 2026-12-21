@@ -5,10 +5,12 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent;
 using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
+using MegaCrit.Sts2.Core.Nodes.Events.Custom.CrystalSphere;
 using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic;
@@ -124,6 +126,10 @@ internal static class GameApiManifest
             Note: "the set the host-local seat turn watcher completes for synthetic seats; without it the "
                 + "watcher goes silently inert and a synthetic seat's combat stalls at the enemy-turn barrier"),
 #endif
+
+        new(typeof(NCrystalSphereMask), nameof(NCrystalSphereMask.UpdateMat), GameApiMemberKind.Method,
+            [typeof(CrystalSphereCell)],
+            "invalidates the Crystal Sphere reveal uniform for the scene mirror"),
 
         // ── Spine animation control (also Harmony targets pinned by parameter types) ─────────────────
         new(typeof(MegaAnimationState), nameof(MegaAnimationState.SetAnimation), GameApiMemberKind.Method,

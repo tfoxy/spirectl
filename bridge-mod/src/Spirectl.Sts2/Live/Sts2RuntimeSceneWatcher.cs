@@ -1,6 +1,7 @@
 using Godot;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Cards;
+using MegaCrit.Sts2.Core.Nodes.Events.Custom.CrystalSphere;
 using Spirectl.Sts2.Common;
 using Spirectl.Sts2.Core.SceneInspection;
 
@@ -88,6 +89,8 @@ internal sealed partial class Sts2RuntimeSceneWatcher : IRuntimeSceneWatcher, ID
     private IDisposable? _tickLease;
     private bool _signalsHooked;
     private SceneTree? _tree;
+    private bool _crystalSphereMaskSubscribed;
+    private HashSet<NCrystalSphereMask>? _pendingCrystalSphereMasks;
     private ulong _rootId;
     private bool _structureDirty = true;
     private bool _needsFull = true;
@@ -570,7 +573,8 @@ internal sealed partial class Sts2RuntimeSceneWatcher : IRuntimeSceneWatcher, ID
     // Runs on the GAME MAIN THREAD (NotifyMainThreadTick fires from the dispatcher pump). Keep it cheap.
     private void OnTick()
     {
-        if (Volatile.Read(ref _disposed) != 0) return;
+        // A keyframe request can arrive between a mask notification and its deferred read.
+        if (Volatile.Read(ref _disposed) != 0 || _pendingCrystalSphereMasks is not null) return;
         var now = System.Environment.TickCount64;
         try
         {
@@ -779,6 +783,17 @@ internal sealed partial class Sts2RuntimeSceneWatcher : IRuntimeSceneWatcher, ID
 
     private void SuspendOnMainThread()
     {
+        if (_crystalSphereMaskSubscribed)
+        {
+            Sts2CrystalSphereMaskHooks.Unsubscribe(OnCrystalSphereMaskChanged);
+            _crystalSphereMaskSubscribed = false;
+        }
+        if (_pendingCrystalSphereMasks is not null && GodotObject.IsInstanceValid(_tree))
+        {
+            _tree!.ProcessFrame -= RefreshCrystalSphereMasks;
+        }
+        _pendingCrystalSphereMasks = null;
+
         if (_signalsHooked && _tree is not null && GodotObject.IsInstanceValid(_tree))
         {
             _tree.NodeAdded -= OnNodeStructureChanged;
@@ -879,6 +894,71 @@ internal sealed partial class Sts2RuntimeSceneWatcher : IRuntimeSceneWatcher, ID
     {
         _structureDirty = true;
         _captureIntervalMs = MinEmitIntervalMs;
+    }
+
+    private void OnCrystalSphereMaskChanged(NCrystalSphereMask mask)
+    {
+        // A rapid resubscription can cancel pending teardown and retain this registry.
+        if (_tree is null || Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        // The postfix only queues the instance. Read its material after the game reaches the next frame.
+        if (_pendingCrystalSphereMasks is null)
+        {
+            _tree.ProcessFrame += RefreshCrystalSphereMasks;
+            _pendingCrystalSphereMasks = new(ReferenceEqualityComparer.Instance);
+        }
+        _pendingCrystalSphereMasks.Add(mask);
+    }
+
+    private void RefreshCrystalSphereMasks()
+    {
+        _tree!.ProcessFrame -= RefreshCrystalSphereMasks;
+        var pending = _pendingCrystalSphereMasks!;
+        _pendingCrystalSphereMasks = null;
+        foreach (var mask in pending)
+        {
+            if (!GodotObject.IsInstanceValid(mask)
+                || !_registry.TryGetValue(mask.GetInstanceId(), out var tracked)
+                || !ReferenceEquals(tracked.Node, mask))
+            {
+                continue;
+            }
+
+            var before = tracked.Style.ShaderParameters;
+            var after = Sts2CrystalSphereShaderGrid.Apply(before, ReadCrystalSphereGrid(mask));
+            if (!ReferenceEquals(before, after))
+            {
+                tracked.Style = tracked.Style with { ShaderParameters = after };
+                tracked.CrystalSphereShaderGridChanged = true;
+                _captureIntervalMs = MinEmitIntervalMs;
+            }
+        }
+    }
+
+    private static IReadOnlyList<double>? ReadCrystalSphereGrid(NCrystalSphereMask mask)
+    {
+        try
+        {
+            if (mask.Material is not ShaderMaterial material)
+            {
+                return null;
+            }
+
+            using var name = new StringName(Sts2CrystalSphereShaderGrid.Name);
+            using var value = material.GetShaderParameter(name);
+            return Sts2ShaderMaterialInspector.TryDescribeArrayShaderParameter(Sts2CrystalSphereShaderGrid.Name, value, out var parameter)
+                && parameter.ValueKind == Sts2CrystalSphereShaderGrid.Kind
+                ? parameter.NumberArrayValue
+                : null;
+        }
+        catch
+        {
+            // Clear the previous reveal if this material no longer supplies a readable grid.
+            return null;
+        }
     }
 
     private RuntimeSceneDelta? Capture(bool subscriberFullRequested)
@@ -1931,6 +2011,18 @@ internal sealed partial class Sts2RuntimeSceneWatcher : IRuntimeSceneWatcher, ID
                 JustAdded = true,
             };
             _registry[id] = tracked;
+
+            if (node is NCrystalSphereMask)
+            {
+                tracked.Style = tracked.Style with
+                {
+                    ShaderParameters = Sts2CrystalSphereShaderGrid.Initialize(tracked.Style.ShaderParameters),
+                };
+                if (!_crystalSphereMaskSubscribed)
+                {
+                    _crystalSphereMaskSubscribed = Sts2CrystalSphereMaskHooks.TrySubscribe(OnCrystalSphereMaskChanged);
+                }
+            }
 
             // Adopt a card-flight suppression window parked before this node was ever tracked (the flight VFX
             // and its trail are hooked in their own `_Ready`, i.e. one reconcile before they land here). Entries are
@@ -3974,6 +4066,7 @@ internal sealed partial class Sts2RuntimeSceneWatcher : IRuntimeSceneWatcher, ID
             || (!suppressTransform && !XformEq(tracked.LastTransform, read.Transform))
             || !RectEq(tracked.LastLocalRect, read.LocalRect)
             || !string.Equals(tracked.LastShaderParamSig, shaderParamSig, StringComparison.Ordinal)
+            || tracked.CrystalSphereShaderGridChanged
             || tracked.LastParticleEmitting != read.ParticleEmitting
             // A hook-driven Restart() with Emitting already latched true (frozen node) has no emitting edge, so the
             // count change is its own trigger — otherwise the re-triggered burst never re-ships.
@@ -4042,6 +4135,7 @@ internal sealed partial class Sts2RuntimeSceneWatcher : IRuntimeSceneWatcher, ID
         }
         tracked.LastLocalRect = read.LocalRect;
         tracked.LastShaderParamSig = shaderParamSig;
+        tracked.CrystalSphereShaderGridChanged = false;
         tracked.LastRangeValue = rangeValue;
         tracked.LastSpineAnim = read.SpineCurrentAnim;
         tracked.LastSpineLooping = read.SpineLooping;
@@ -4712,6 +4806,7 @@ internal sealed partial class Sts2RuntimeSceneWatcher : IRuntimeSceneWatcher, ID
         public RuntimeSceneColorSnapshot? LastFillColor;
         public double LastRangeValue = double.NaN;
         public string LastShaderParamSig = string.Empty;
+        public bool CrystalSphereShaderGridChanged;
         public bool LastParticleEmitting;
         // Spine-anchor fold: the TickCount64 of the last capture at which this node read `Emitting == true`.
         // A spine anchor above it refuses to fold until every emitter below it has been quiet for its own burst

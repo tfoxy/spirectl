@@ -426,6 +426,7 @@
     <Compile Include="Live/Sts2CombatIds.cs" />
     <Compile Include="Live/Sts2CombatPreviewCore.cs" />
     <Compile Include="Live/Sts2ControlClipContents.cs" />
+    <Compile Include="Live/Sts2CrystalSphereMaskHooks.cs" />
     <Compile Include="Live/Sts2CrystalSphereOverlayInspector.cs" />
     <Compile Include="Live/Sts2CrystalSphereScreenInspector.cs" />
     <Compile Include="Live/Sts2DamageEventHooks.cs" />
