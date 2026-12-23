@@ -1172,6 +1172,11 @@ pub struct InstancesConfig {
     /// Use this for large, mostly-regenerable mod caches that every instance
     /// would otherwise clone.
     pub symlink_user_data_dirs: Vec<String>,
+    /// Paths in the user-data dir that all instances share through one store under the user's cache
+    /// dir (`<cache>/spirectl/instance-cache`), linked when an instance is first seeded. For
+    /// content-addressed caches that are safe with several writers. The user's own copy is never
+    /// used. An empty list gives each instance its own cache.
+    pub shared_cache_dirs: Vec<String>,
 }
 
 impl Default for InstancesConfig {
@@ -1181,6 +1186,7 @@ impl Default for InstancesConfig {
             default_name: None,
             isolated_build: false,
             symlink_user_data_dirs: Vec::new(),
+            shared_cache_dirs: vec!["couch-coop/cache/textures".to_string()],
         }
     }
 }

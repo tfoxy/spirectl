@@ -49,6 +49,15 @@ pub(crate) fn sts2_user_data_root() -> Option<PathBuf> {
     user_data_root().map(|root| root.join(STS2_USER_DATA_DIR_NAME))
 }
 
+/// The store behind `instances.sharedCacheDirs`: `$XDG_CACHE_HOME` or `~/.cache` on every Unix host,
+/// because only Unix instances link to it.
+#[cfg(unix)]
+pub(crate) fn instance_cache_root() -> Option<PathBuf> {
+    env_path("XDG_CACHE_HOME")
+        .or_else(|| env_path("HOME").map(|home| home.join(".cache")))
+        .map(|root| root.join("spirectl/instance-cache"))
+}
+
 /// Directories holding the game's own `godot*.log` files.
 ///
 /// `extra_data_root` is a second data root to search alongside the one this

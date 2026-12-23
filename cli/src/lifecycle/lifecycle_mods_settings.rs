@@ -395,6 +395,84 @@ fn settings_save_candidates_for(config: &AppConfig) -> Vec<PathBuf> {
 /// or regenerable and must NOT be seeded into an instance.
 const SEED_SKIP_DIR_NAMES: &[&str] = &["shader_cache", "sentry", "logs", "resource-cache"];
 
+/// CouchCoop's regenerable state, relative to the shared user-data dir: its asset and texture
+/// caches, the copies of the profile it makes for each seat and before each session, and stream
+/// evidence. None of it is configuration, and the profile copies multiply with every instance.
+const SEED_SKIP_REL_PATHS: &[&str] = &[
+    "couch-coop/cache",
+    "couch-coop/headless-slots",
+    "couch-coop/save-backups",
+    "couch-coop/render-stream",
+];
+
+/// Whether the seed leaves out the directory at `rel`. Past runs (`saves/history`) are only read by
+/// the run history screen; unlocks and progression live in `progress.save`, which is copied.
+fn seed_skips_dir(rel: &Path) -> bool {
+    rel.ends_with("saves/history")
+        || SEED_SKIP_REL_PATHS.iter().any(|skip| rel == Path::new(skip))
+        || rel
+            .file_name()
+            .is_some_and(|name| SEED_SKIP_DIR_NAMES.iter().any(|skip| name == *skip))
+}
+
+/// Link each `instances.sharedCacheDirs` entry of a fresh instance to one store for all instances,
+/// outside the shared user-data dir. Only for a mod the host uses (its top directory exists there).
+/// An entry whose parent is already a link is left alone: writing through it would change the
+/// user's own data.
+#[cfg(unix)]
+fn link_shared_instance_caches(
+    config: &AppConfig,
+    shared_root: &Path,
+    instance_root: &Path,
+    command_name: &str,
+) -> Result<Vec<String>, AppError> {
+    use crate::instance::{SymlinkOutcome, ensure_symlink};
+
+    let mut linked = Vec::new();
+    let Some(store) = crate::host_paths::instance_cache_root() else {
+        return Ok(linked);
+    };
+    for raw in &config.instances.shared_cache_dirs {
+        let Some(rel) = normalize_user_data_rel_path(raw) else {
+            continue;
+        };
+        let mod_dir = rel.components().next().map(|part| shared_root.join(part));
+        if !mod_dir.is_some_and(|dir| dir.is_dir()) {
+            continue;
+        }
+        let through_link = rel.ancestors().skip(1).any(|parent| {
+            !parent.as_os_str().is_empty()
+                && fs::symlink_metadata(instance_root.join(parent))
+                    .is_ok_and(|meta| meta.file_type().is_symlink())
+        });
+        if through_link {
+            continue;
+        }
+        let (src, dest) = (store.join(&rel), instance_root.join(&rel));
+        fs::create_dir_all(&src).map_err(io_lifecycle_error(command_name))?;
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(io_lifecycle_error(command_name))?;
+        }
+        if !matches!(
+            ensure_symlink(&src, &dest)?,
+            SymlinkOutcome::BlockedByExisting
+        ) {
+            linked.push(rel.display().to_string());
+        }
+    }
+    Ok(linked)
+}
+
+#[cfg(not(unix))]
+fn link_shared_instance_caches(
+    _config: &AppConfig,
+    _shared_root: &Path,
+    _instance_root: &Path,
+    _command_name: &str,
+) -> Result<Vec<String>, AppError> {
+    Ok(Vec::new())
+}
+
 /// Outcome of the `instances.symlinkUserDataDirs` pass for one instance.
 #[derive(Debug, Default)]
 struct SharedUserDataLinks {
@@ -602,6 +680,9 @@ fn seed_instance_user_data_if_missing(
         }));
     }
 
+    let shared_caches =
+        link_shared_instance_caches(config, &shared_root, &instance_root, command_name)?;
+
     let mut count = 0usize;
     seed_copy_tree(
         &shared_root,
@@ -627,11 +708,14 @@ fn seed_instance_user_data_if_missing(
     if let Some(report) = link_report {
         payload["symlinkedUserDataDirs"] = report;
     }
+    if !shared_caches.is_empty() {
+        payload["sharedCacheDirs"] = json!(shared_caches);
+    }
     Ok(Some(payload))
 }
 
-/// Recursively copy `src` into `dest` (copy-if-missing), skipping large or
-/// regenerable directories ([`SEED_SKIP_DIR_NAMES`]), paths reserved by
+/// Recursively copy `src` into `dest` (copy-if-missing), skipping past runs and
+/// large or regenerable directories ([`seed_skips_dir`]), paths reserved by
 /// `instances.symlinkUserDataDirs`, and our own settings.save backups.
 /// Best-effort over unreadable subtrees; copies regular files only.
 ///
@@ -655,10 +739,10 @@ fn seed_copy_tree(
             continue;
         };
         if file_type.is_dir() {
-            if SEED_SKIP_DIR_NAMES.iter().any(|skip| name == *skip) {
+            let child_rel = rel.join(&name);
+            if seed_skips_dir(&child_rel) {
                 continue;
             }
-            let child_rel = rel.join(&name);
             // Never descend into a reserved path: its destination is a symlink
             // into the shared dir, so copying there would write through the link
             // into the user's real user-data dir.

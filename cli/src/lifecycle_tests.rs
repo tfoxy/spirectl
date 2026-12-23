@@ -2367,6 +2367,95 @@ fn instance_seed_ignores_plain_user_dir_guards_for_existing_profile() {
     assert_eq!(fs::read_to_string(settings).unwrap(), original);
 }
 
+// An instance is a small profile: past runs, CouchCoop's caches and its copies of the profile stay
+// behind, and the texture cache is one store for all instances, never the user's own.
+#[cfg(target_os = "linux")]
+#[test]
+fn instance_seed_leaves_history_and_mod_caches_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = dir.path().join("host");
+    let shared = host.join("SlayTheSpire2");
+    let write = |rel: &str| {
+        let path = shared.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, rel).unwrap();
+    };
+    let copied = [
+        "steam/123/settings.save",
+        "steam/123/modded/profile1/saves/progress.save",
+        "steam/123/mod_data/a-mod/history/notes.json",
+        "couch-coop/seat-mods.json",
+        "another-mod/cache/own.bin",
+    ];
+    let skipped = [
+        "steam/123/profile1/saves/history/1.run",
+        "steam/123/modded/profile1/saves/history/2.run",
+        "couch-coop/cache/textures/sha256/a.ktx2",
+        "couch-coop/cache/v1/assets/a.bin",
+        "couch-coop/headless-slots/slot-2/SlayTheSpire2/steam/123/settings.save",
+        "couch-coop/save-backups/20260101T000000Z/steam/123/settings.save",
+        "couch-coop/render-stream/slot-0/perf.jsonl",
+    ];
+    copied.iter().chain(&skipped).for_each(|rel| write(rel));
+
+    let cache = dir.path().join("cache");
+    let store = cache.join("spirectl/instance-cache/couch-coop/cache/textures");
+    with_xdg_data_home(&host, || {
+        let original_cache = std::env::var_os("XDG_CACHE_HOME");
+        // SAFETY: with_xdg_data_home holds the lock that serializes the profile environment.
+        unsafe { std::env::set_var("XDG_CACHE_HOME", &cache) };
+        for name in ["a", "b"] {
+            let mut config = AppConfig::default();
+            config.game.user_dir = Some(dir.path().join(name).display().to_string());
+            let report = seed_user_data_if_missing(&config, "test", true)
+                .unwrap()
+                .unwrap();
+            let root = dir.path().join(name).join("SlayTheSpire2");
+            assert_eq!(report["fileCount"], copied.len());
+            assert_eq!(
+                report["sharedCacheDirs"],
+                json!(["couch-coop/cache/textures"])
+            );
+            for rel in copied {
+                assert!(root.join(rel).is_file(), "{rel} is copied");
+            }
+            for rel in skipped {
+                assert!(!root.join(rel).exists(), "{rel} is left behind");
+            }
+            assert_eq!(
+                fs::read_link(root.join("couch-coop/cache/textures")).unwrap(),
+                store
+            );
+        }
+
+        // The user's cache dir linked whole: no link may be created through it.
+        let mut config = AppConfig::default();
+        config.game.user_dir = Some(dir.path().join("c").display().to_string());
+        config.instances.symlink_user_data_dirs = vec!["couch-coop/cache".to_string()];
+        let report = seed_user_data_if_missing(&config, "test", true)
+            .unwrap()
+            .unwrap();
+        assert!(report.get("sharedCacheDirs").is_none());
+
+        // Opted out: the instance has its own cache.
+        let mut config = AppConfig::default();
+        config.game.user_dir = Some(dir.path().join("d").display().to_string());
+        config.instances.shared_cache_dirs.clear();
+        seed_user_data_if_missing(&config, "test", true).unwrap();
+        assert!(!dir.path().join("d/SlayTheSpire2/couch-coop/cache").exists());
+        // SAFETY: as above.
+        unsafe {
+            match original_cache {
+                Some(value) => std::env::set_var("XDG_CACHE_HOME", value),
+                None => std::env::remove_var("XDG_CACHE_HOME"),
+            }
+        }
+    });
+    let own = shared.join("couch-coop/cache/textures");
+    assert!(!fs::symlink_metadata(&own).unwrap().file_type().is_symlink());
+    assert!(own.join("sha256/a.ktx2").is_file());
+}
+
 // `instances.symlinkUserDataDirs` exists so a big shared mod cache is linked,
 // not cloned, into every instance's user-data dir.
 #[cfg(target_os = "linux")]
