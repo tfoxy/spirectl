@@ -344,7 +344,14 @@ public sealed record SemanticActionRequest(
     // a request is a key OR a pad input, never both, so a second "pressed" field would only create a way for the
     // two to disagree.
     string? ControllerInput = null,
-    MouseCoordinateSpaceKind MouseCoordinateSpace = MouseCoordinateSpaceKind.Unspecified);
+    MouseCoordinateSpaceKind MouseCoordinateSpace = MouseCoordinateSpaceKind.Unspecified)
+{
+    // Device number to write on the injected mouse events (hover-element / mouse-click); null writes none.
+    public int? PointerDevice { get; init; }
+
+    // Marks a mouse-click release (MousePressed false) as canceled. Refused on anything else.
+    public bool PointerCanceled { get; init; }
+}
 
 public sealed record ActionExecutionResult(
     bool Accepted,

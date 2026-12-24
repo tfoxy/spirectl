@@ -39,33 +39,38 @@ public sealed partial class Sts2ActionHandler
     private MouseButtonMask HeldMouseMask()
         => _heldMouseButtons.Aggregate((MouseButtonMask)0, (mask, button) => mask | ToMouseButtonMask(button));
 
-    private bool InjectMotion(Vector2 point, MouseButtonMask mask, long generation)
+    private bool InjectMotion(Vector2 point, MouseButtonMask mask, PointerEventMarks marks, long generation)
         => _injectedInput.Run(generation, () =>
         {
             var relative = _lastMotionPoint is { } last ? point - last : Vector2.Zero;
             _lastMotionPoint = point;
-            Input.ParseInputEvent(new InputEventMouseMotion
+            var motion = new InputEventMouseMotion
             {
                 Position = point,
                 GlobalPosition = point,
                 Relative = relative,
                 ButtonMask = mask,
-            });
+            };
+            if (marks.Device is { } device) motion.Device = device;
+            Input.ParseInputEvent(motion);
         });
 
-    private bool InjectMouseButton(Vector2 point, MouseButton button, bool pressed, long generation)
-        => _injectedInput.Send(generation, $"mouse:{button}", pressed,
-            () =>
+    private bool InjectMouseButton(
+        Vector2 point, MouseButton button, bool pressed, PointerEventMarks marks, long generation)
+        => _injectedInput.SendPointer(generation, $"mouse:{button}", pressed, marks,
+            sent =>
             {
                 if (pressed) _heldMouseButtons.Add(button);
                 else _heldMouseButtons.Remove(button);
-                Input.ParseInputEvent(CreateMouseClickEvent(point, button, pressed));
+                Input.ParseInputEvent(CreateMouseClickEvent(point, button, pressed, sent));
             },
             // No caller-supplied release position is used during cancellation.
-            () => Input.ParseInputEvent(CreateMouseClickEvent(_lastMotionPoint ?? Vector2.Zero, button, false)));
+            sent => Input.ParseInputEvent(
+                CreateMouseClickEvent(_lastMotionPoint ?? Vector2.Zero, button, false, sent)));
 
     private ActionExecutionResult ExecuteHoverElement(SemanticActionRequest request)
     {
+        var marks = new PointerEventMarks(request.PointerDevice, request.PointerCanceled); // checked by Execute
         var generation = _injectedInput.Generation;
         Vector2 position;
         Node? node;
@@ -94,7 +99,7 @@ public sealed partial class Sts2ActionHandler
         Input.WarpMouse(inject);
         // If a button is held (a drag is in progress), the motion carries its mask so the game tracks a drag,
         // not a free hover — this turns the continuous hover stream into the drag itself.
-        InjectMotion(inject, HeldMouseMask(), generation);
+        InjectMotion(inject, HeldMouseMask(), marks, generation);
         // Drive the Control's own hover state where it exposes the same hook the dev scene-hover uses.
         if (generation == _injectedInput.Generation && node is Control control)
         {

@@ -139,6 +139,28 @@ public sealed partial class Sts2HostTests
         Assert.Equal(canUndo ? 1 : 0, undoCalls);
     }
 
+    // Refused before any dispatch, so no running game is needed.
+    [Theory]
+    [InlineData(null, "PointerCanceled")]
+    [InlineData(-2, "PointerDevice")]
+    public void ADirectCallRefusesPointerMarksOnAKey(int? device, string field)
+    {
+        var handler = new Sts2ActionHandler(new Sts2ScreenLocator(), new InMemoryLogStream());
+        var request = new SemanticActionRequest(
+            "key-test", SemanticActionKind.KeyInput, null, null, null, null, null, null, null, null, null, null,
+            Key: "Escape", KeyPressed: true)
+        {
+            PointerDevice = device,
+            PointerCanceled = device is null,
+        };
+
+        var result = handler.Execute(request);
+
+        Assert.False(result.Accepted);
+        Assert.Equal(ActionFailureCode.InvalidAction, result.Error!.Code);
+        Assert.Equal(field, Assert.Single(result.Error.Details).Field);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(null)]

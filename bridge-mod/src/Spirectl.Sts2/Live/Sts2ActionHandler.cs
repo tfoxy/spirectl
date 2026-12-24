@@ -44,6 +44,13 @@ public sealed partial class Sts2ActionHandler : IActionHandler, Spirectl.Sts2.Em
 
     public ActionExecutionResult Execute(SemanticActionRequest request)
     {
+        // Before any dispatch, so an action that is not a pointer action refuses the pointer marks as well.
+        if (!PointerEventMarks.TryDecide(request.Kind, request.PointerDevice, request.PointerCanceled,
+                request.MousePressed, out _, out var refusal))
+        {
+            return refusal!;
+        }
+
         // A synchronous in-process caller already on the game thread must receive the press
         // result immediately so that closing animations can keep processing.
         if (request.Kind == SemanticActionKind.DismissModal

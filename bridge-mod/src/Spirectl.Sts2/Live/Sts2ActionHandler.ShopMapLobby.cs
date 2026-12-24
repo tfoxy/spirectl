@@ -32,6 +32,7 @@ public sealed partial class Sts2ActionHandler
     // Sts2ActionHandler.ShopMapLobby.Full.cs, moved verbatim, which the embedded profile does not compile.
     private ActionExecutionResult ExecuteMouseClick(SemanticActionRequest request)
     {
+        var marks = new PointerEventMarks(request.PointerDevice, request.PointerCanceled); // checked by Execute
         // Coordinates win when supplied (empty-space / raw fallback); otherwise resolve the element id to the
         // live node's rect so the browser can click by stable identity (robust to client-side CSS scaling).
         Vector2 position;
@@ -103,8 +104,8 @@ public sealed partial class Sts2ActionHandler
         // MousePressed selects the gesture: null = a full click (down+up); true = press/hold (begins a drag —
         // the button stays down so the following hover/move stream injects as drag-motion); false = release.
         if (!MouseClickInjection.TryInject(
-                () => InjectMotion(inject, HeldMouseMask(), generation),
-                pressed => InjectMouseButton(inject, mouseButton, pressed, generation),
+                () => InjectMotion(inject, HeldMouseMask(), marks, generation),
+                pressed => InjectMouseButton(inject, mouseButton, pressed, marks, generation),
                 request.MousePressed, clickCount))
         {
             return ActionExecutionResult.Failure(request.Kind, ActionFailureCode.RuntimeFailure,

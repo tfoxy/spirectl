@@ -28,6 +28,11 @@ internal sealed class InjectedInputLifetime
             inject();
         });
 
+    // The release kept for a lost connection is bound to its own press's marks, whatever later requests carry.
+    public bool SendPointer(long generation, string id, bool pressed, PointerEventMarks marks,
+        Action<PointerEventMarks> inject, Action<PointerEventMarks> release)
+        => Send(generation, id, pressed, () => inject(marks), () => release(marks));
+
     public void Complete(Action flush)
     {
         if (!_pending || _cancelling || _cancellationFailed) return;

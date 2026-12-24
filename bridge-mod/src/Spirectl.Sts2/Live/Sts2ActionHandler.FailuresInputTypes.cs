@@ -70,9 +70,10 @@ public sealed partial class Sts2ActionHandler
         return end < 0 ? note[start..].Trim() : note[start..end].Trim();
     }
 
-    private static InputEventMouseButton CreateMouseClickEvent(Vector2 position, MouseButton button, bool pressed)
+    private static InputEventMouseButton CreateMouseClickEvent(
+        Vector2 position, MouseButton button, bool pressed, PointerEventMarks marks)
     {
-        return new InputEventMouseButton
+        var click = new InputEventMouseButton
         {
             Position = position,
             GlobalPosition = position,
@@ -82,6 +83,9 @@ public sealed partial class Sts2ActionHandler
             Factor = 1.0f,
             Pressed = pressed,
         };
+        if (marks.Device is { } device) click.Device = device;
+        if (marks.Canceled) click.Canceled = true;
+        return click;
     }
 
     private static MouseButton ToGodotMouseButton(RawMouseButtonKind button)

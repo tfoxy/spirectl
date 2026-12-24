@@ -408,7 +408,11 @@ public sealed class SpirectlRuntimeFacade : ISpirectlRuntime, IInjectedInputCont
                 KeyPressed: request.KeyPressed,
                 MousePressed: request.MousePressed,
                 ControllerInput: request.ControllerInput,
-                MouseCoordinateSpace: request.MouseCoordinateSpace));
+                MouseCoordinateSpace: request.MouseCoordinateSpace)
+            {
+                PointerDevice = request.PointerDevice,
+                PointerCanceled = request.PointerCanceled,
+            });
             // HoverElement is a high-frequency cursor move (continuous targeting) that changes no committed
             // game state — refreshing the state hub on every hover would be a per-frame broadcast storm. The
             // live SCENE watcher still streams the resulting visual deltas (targeting arrow, tooltips), so the
@@ -439,6 +443,14 @@ public sealed class SpirectlRuntimeFacade : ISpirectlRuntime, IInjectedInputCont
 
     private static EmbeddableActionResult? ValidateActionRequest(EmbeddableActionRequest request)
     {
+        if (!PointerEventMarks.TryDecide(request.Kind, request.PointerDevice, request.PointerCanceled,
+                request.MousePressed, out _, out var refusal))
+        {
+            var error = refusal!.Error!;
+            return new EmbeddableActionResult(false, refusal with { ActionInstanceId = request.RequestId },
+                new EmbeddableRuntimeError(error.Code.ToString(), error.Message, error.Details[0].Field));
+        }
+
         var missingField = request.Kind switch
         {
             SemanticActionKind.PlayCard when string.IsNullOrWhiteSpace(request.CardId) => nameof(request.CardId),

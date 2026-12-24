@@ -328,7 +328,17 @@ public sealed record EmbeddableActionRequest(
     // null=full press+release) — a request is a key OR a pad input, never both. Maps to
     // SemanticActionRequest.ControllerInput.
     string? ControllerInput = null,
-    MouseCoordinateSpaceKind MouseCoordinateSpace = MouseCoordinateSpaceKind.Unspecified);
+    MouseCoordinateSpaceKind MouseCoordinateSpace = MouseCoordinateSpaceKind.Unspecified)
+{
+    // Godot device number for the mouse events of a pointer action (hover-element / mouse-click). Null leaves the
+    // event's device unwritten; -2 is refused because the engine hides such events from scripts. The release sent
+    // for CancelInjectedInput repeats its own press's number. Maps to SemanticActionRequest.PointerDevice.
+    public int? PointerDevice { get; init; }
+
+    // Sets Godot's `canceled` on a release (mouse-click with MousePressed false), which is delivered normally, unlike
+    // the release CancelInjectedInput sends. Refused on anything else. Maps to SemanticActionRequest.PointerCanceled.
+    public bool PointerCanceled { get; init; }
+}
 
 public sealed record EmbeddableActionResult(
     bool Success,

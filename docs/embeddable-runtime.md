@@ -16,6 +16,10 @@ Embedded callers should treat current semantic state as the source of truth for 
 > `GetCurrentState`, `SubscribeCurrentState` and `WatchCurrentStateAsync`; `Embedding/RuntimePorts.cs` is the
 > authoritative list.
 
+## Pointer events
+
+`hover-element` and `mouse-click` requests may set `PointerDevice`, the Godot device number of the events they send. Without it the number is not written. `-2` is refused, because the engine hides such events from scripts. A release (`MousePressed: false`) may set `PointerCanceled`, which sets Godot's `canceled`; it is still delivered, unlike the releases `CancelInjectedInput` sends. Other actions refuse both.
+
 ## Focused dependencies and scene controls
 
 Factories still return `ISpirectlRuntime` as a composition convenience. Pass `IRuntimeStateSource` to a state

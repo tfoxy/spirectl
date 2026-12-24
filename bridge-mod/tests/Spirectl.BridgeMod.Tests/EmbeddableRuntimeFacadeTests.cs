@@ -872,6 +872,54 @@ public sealed class EmbeddableRuntimeFacadeTests
         Assert.IsAssignableFrom<IInjectedInputControlSource>(EmbeddedRuntimeTestFactory.Create()).CancelInjectedInput();
     }
 
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(-1, true)]
+    [InlineData(-3, true)]
+    public void ExecuteActionForwardsPointerDeviceAndCanceled(int? device, bool canceled)
+    {
+        var actionHandler = new CapturingActionHandler();
+        var runtime = FacadeWith(
+            stateExtractor: new FixedSnapshotExtractor(MainMenuSnapshot()),
+            actionHandler: actionHandler,
+            assetExtractProvider: new PlaceholderAssetExtractProvider());
+
+        var result = runtime.ExecuteAction(
+            new EmbeddableActionRequest("act-release", SemanticActionKind.MouseClick, MousePressed: false)
+            {
+                PointerDevice = device,
+                PointerCanceled = canceled,
+            });
+
+        Assert.True(result.Success);
+        Assert.Equal(device, actionHandler.LastRequest!.PointerDevice);
+        Assert.Equal(canceled, actionHandler.LastRequest.PointerCanceled);
+    }
+
+    [Theory]
+    [InlineData(-2, false, "PointerDevice")]
+    [InlineData(null, true, "PointerCanceled")]
+    public void ExecuteActionRefusesBadPointerMarksBeforeTheHandler(int? device, bool canceled, string field)
+    {
+        var actionHandler = new CapturingActionHandler();
+        var runtime = FacadeWith(
+            stateExtractor: new FixedSnapshotExtractor(MainMenuSnapshot()),
+            actionHandler: actionHandler,
+            assetExtractProvider: new PlaceholderAssetExtractProvider());
+
+        var result = runtime.ExecuteAction(
+            new EmbeddableActionRequest("act-press", SemanticActionKind.MouseClick, MousePressed: true)
+            {
+                PointerDevice = device,
+                PointerCanceled = canceled,
+            });
+
+        Assert.False(result.Success);
+        Assert.Equal(field, result.Error!.Field);
+        Assert.Equal("act-press", result.Result!.ActionInstanceId);
+        Assert.Null(actionHandler.LastRequest);
+    }
+
     [Fact]
     public void ExecuteActionConvertsChooseRequestToSemanticAction()
     {
