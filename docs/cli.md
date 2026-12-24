@@ -64,37 +64,52 @@ Usage tracking is disabled by default. Set `usageTracking.enabled: true` in loca
 ## Resolving Config Into Paths
 
 `sts2 --json config resolve [key...]` prints the install paths the CLI itself would use, already
-absolute, so a script never has to re-parse `sts2.local.yaml` by hand:
+absolute, and where a launch would run, so a script never has to re-parse `sts2.local.yaml` by hand:
 
 ```bash
 sts2 --json config resolve
 sts2 --json config resolve modsDir
 sts2 --json config resolve gamePath assembliesDir
+sts2 --json --instance alpha config resolve userDir endpoint launchWrapper
 ```
 
-Keys: `gamePath`, `assembliesDir`, `resourcesDir`, `modsDir`, `instancesDir`, `artifactsDir`. With no
-keys, all six are returned. An unknown key fails with `unknown_config_key` (exit 2) and lists the
-valid ones.
+Install path keys: `gamePath`, `assembliesDir`, `resourcesDir`, `modsDir`, `instancesDir`,
+`artifactsDir`. Launch target keys: `userDir`, `endpoint`, `instance`, `launchWrapper`, `launchArgs`,
+`allowWindow`. With no keys, all of them are returned. An unknown key fails with `unknown_config_key`
+(exit 2) and lists the valid ones.
 
-Every path goes through the same `install_paths` resolvers the real commands use, so the answer
+The launch target keys describe what `game launch` would use with the same global flags:
+
+| Key | Value |
+| --- | --- |
+| `userDir` | the absolute user-data directory the launch redirects to, or `null` when it redirects nothing |
+| `endpoint` | the bridge socket path, pipe name, or TCP address |
+| `instance` | the active instance name, or `null`. `--instance auto` allocates a new name on every call, so a later launch does not reuse the one shown |
+| `launchWrapper` | `game.launchWrapper` as a list of words |
+| `launchArgs` | `game.launchArgs` as a list of words. The launch also adds `--user-dir` for `userDir`, and any arguments given on its own command line |
+| `allowWindow` | `game.allowWindow`; `--allow-window` on a launch command is not reflected here |
+
+`game.launchEnv` is never printed.
+
+Every value goes through the same resolvers the real commands use, so the answer
 cannot drift from what the CLI actually does — including Steam autodiscovery and assemblies/resources/
 mods directories derived from `game.path`. The payload is flat:
 
 | Field | Meaning |
 | --- | --- |
-| `<key>` | absolute path, or `null` when it cannot be resolved |
-| `sources.<key>` | `local-config`, `checked-in-config`, `explicit-config`, `discovered` (Steam autodiscovery), `derived` (from `game.path`), or `default` |
+| `<key>` | the value; a path is absolute, or `null` when it cannot be resolved |
+| `sources.<key>` | `local-config`, `checked-in-config`, `explicit-config`, `discovered` (Steam autodiscovery), `derived` (from `game.path`), `instance` (from the active `--instance`), `command-line`, `environment`, or `default` |
 | `configDir` | the directory the default config stack was read from |
 | `configDirSource` | `explicit-config`, `environment`, `discovered`, or `current-dir` |
-| `configFiles` | the config files that actually contributed, in layering order |
+| `configFiles` | the config files that actually contributed, in layering order; with `--config`, only that file |
 | `errors` | `{key, message}` for each requested key that could not be resolved |
 
 The command is read-only and always exits 0 when the keys are valid: an unresolvable path is
 reported as `null` plus an `errors` entry rather than failing the whole call, so one missing key
 never hides the ones that did resolve. It does not write the `sts2.local.yaml` autodiscovery cache.
 
-`instancesDir` and `artifactsDir` follow the same rule the rest of the CLI applies to them: a
-relative configured value is anchored on the working directory, not on `configDir`.
+`instancesDir`, `artifactsDir` and `userDir` follow the same rule the rest of the CLI applies to
+them: a relative configured value is anchored on the working directory, not on `configDir`.
 
 ## Shell Completion
 
@@ -2340,6 +2355,7 @@ Future-facing endpoint fields already exist in config:
 - `game.launchArgs`
 - `game.launchWorkingDir`
 - `game.launchEnv`
+- `game.allowWindow` (default `false`)
 - `game.assetLoadGuard`
 - `game.disableBackgroundThrottle`
 - `game.stopCommand`
@@ -2364,10 +2380,12 @@ Notes:
 - `game.userDir` redirects the game data home through `XDG_DATA_HOME`; saves, settings, caches, and logs live under `<userDir>/SlayTheSpire2`. The game ignores `--user-dir` as an isolation mechanism. Settings discovery and bridge installation use this same data root. Plain user directories with an existing Steam or default profile are never seeded from the host; `game.seedUserDir: false` also disables seeding empty directories.
 - If `game.modLoadout.enabled` is unset, `game launch` leaves STS2 mod settings untouched. Set it to `[]` to launch with STS2's native `nomods` arg, or set specific mod ids to temporarily enable only those discovered mods through `settings.save`.
 - An allowlist also covers Steam Workshop mods discovered under `steamapps/workshop/content/2868840` in the game's Steam library. For a game copy outside Steam, the CLI uses the first installed STS2 library found through Steam metadata. Manifest `id` values are mod ids; the numeric Workshop directory names are not. Excluded Workshop mods missing from `mod_list` receive entries with `is_enabled: false` and `source: "steam_workshop"`. Existing entries keep their source and follow the same allowlist. Workshop files are read only.
-- Launch JSON reports the ids of newly added disabled Workshop entries as `modLoadout.workshopModsDisabled` (an empty array when none are added), alongside `effectiveEnabledIds` and `disabledIds`. For example, `"workshopModsDisabled": ["ExampleMod"]` means that mod was absent from the saved list and explicitly disabled for this launch. `modLoadout.settingsFiles[]` reports each profile's `path`, `changed`, `backupPath`, `effectiveEnabledIds`, `disabledIds`, `workshopModsDisabled`, `restore`, and `postExitRestore`. Existing top-level file fields describe the first profile; top-level `changed` is true if any profile changed.
-- With `game.modLoadout.temporary: true`, `game launch` backs up each changed `settings.save`, restores every file immediately after launch attachment, and schedules another restore for each file after the launched process exits, because STS2 may save its in-memory mod lists during shutdown.
+- Launch JSON reports the ids of newly added disabled Workshop entries as `modLoadout.workshopModsDisabled` (an empty array when none are added), alongside `effectiveEnabledIds` and `disabledIds`. For example, `"workshopModsDisabled": ["ExampleMod"]` means that mod was absent from the saved list and explicitly disabled for this launch. `modLoadout.settingsFiles[]` reports each profile's `path`, `changed`, `created`, `backupPath`, `effectiveEnabledIds`, `disabledIds`, `workshopModsDisabled`, `restore`, and `postExitRestore`. Existing top-level file fields describe the first profile; top-level `changed` is true if any profile changed.
+- With `game.modLoadout.temporary: true`, `game launch` backs up each changed `settings.save`, restores every file immediately after launch attachment, and schedules another restore for each file after the launched process exits, because STS2 may save its in-memory mod lists during shutdown. A launch that fails after preparing the loadout restores it too, reports `modLoadoutRestore`, and, while the game is still running, schedules the exit restore as `modLoadoutPostExitRestore`. The exit restore of a failed launch, and of a client profile (below) that the allowlist did not change or that had no mod list, waits on the exit itself (a pidfd on Linux, `Wait-Process` on Windows); where that wait is unavailable the file is restored after the failure or attachment only, and its exit restore reports `unsupported`. Behind a `game.launchWrapper`, which can exit before its game, these waits (and the removal of a created client profile) watch the game processes matching the launch executable and `--user-dir`; when none is found, the file is cleaned up once and its exit step reports `not_scheduled` with `reason: "game_process_not_found"`. The other exit restores watch the spawned process.
+- With Steam off, a client launched with `-clientId N` or `-clientId=N` (in `game.launchArgs` or after `--`; a non-numeric value is ignored, and the last numeric one counts) reads `default/N/settings.save`, and loads no mods when that file is missing. An allowlist launch therefore adds that file to the rewrite set. A missing one is created from the `default/1` profile (or the first discovered one when there is no `default/1`), and one saved without a mod list receives the list from that profile. With `temporary: true` an existing file gets its bytes back like any other, even when it already matched the allowlist (`changed` stays `false`), and a created file is removed after attachment and again when the game exits (a pidfd wait on Linux, `Wait-Process` on Windows). Where that wait is unavailable it is removed after attachment only, and its `postExitRestore.status` is `unsupported`. Launch JSON, including the error of a launch that failed after preparing the loadout, reports `modLoadout.clientProfile` with `clientId`, `settingsFile` and `covered`. An explicit `game.modLoadout.settingsFile` still restricts rewriting to that one file; unless it is the client's own, `covered` is `false` with `reason: "explicit_settings_file"`.
 - `game.modLoadout.settingsFile: auto` discovers mod-capable STS2 `settings.save` files under the data root derived from `game.userDir`, `$XDG_DATA_HOME`, or the host profile. Allowlist launches rewrite every candidate, including both Steam and default profiles after bridge installation, because the active profile cannot be determined in advance. Configure an explicit settings file to restrict launch rewriting to that one file. `game mods settings` still requires exactly one auto-discovered candidate; use `--settings-file <path>` or configure this field to resolve ambiguity for that command.
 - `game.launchWrapper` is an optional local command prefix for display/session wrappers such as `xvfb-run -a` or `gamescope --`; `game.launchExecutable` remains the actual game binary used for lifecycle process targeting. Prefer array form (`launchWrapper: [gamescope, --]`) because it preserves exact argv boundaries, but `launchWrapper: "xvfb-run -a"` is accepted as shell-word shorthand. In agent-host launch mode (`STS2_AGENT_HOST_LAUNCH=1`), the CLI passes this wrapper as broker metadata and spawns the STS2 executable directly so container `xvfb-run` remains available for non-STS2 tools.
+- On Linux, a launch with an active named instance (`--instance`, `SPIRECTL_INSTANCE`, or `instances.default`) is refused with `launch_would_open_window` when it would open a window on the desktop: no `game.launchWrapper`, no headless display driver in `game.launchArgs` plus the command-line passthrough arguments, and a non-empty `DISPLAY` or `WAYLAND_DISPLAY` after `game.launchEnv` is applied over the inherited environment. The display driver is read as the engine reads it: `--headless` and `--display-driver <name>` both set it, the last one wins, and arguments after `--` or `++` are not engine arguments. The check runs before anything is seeded, mirrored, built, installed, stopped or written, so it also covers `game launch`, `game deploy --restart`, `game install-bridge --restart`, the relaunching `dev fixture resume`, `dev fixture load-latest` and `dev scenario load` flows, and `test run --profile`. A launch that only reattaches to an already running game is not refused. A test profile (`test run --profile`) or project profile (`project profile run`) that installs the bridge or deploys before it launches is checked before the first install; a profile whose deploy restarts the game is refused even while a game is running. To allow the window, pass `--allow-window` to `game launch`, `game deploy` or `game install-bridge`, or set `game.allowWindow: true`. Launches without an instance are unaffected.
 - For wrapper-backed launches, `game launch` captures wrapper stdout/stderr to temporary log files and includes log paths in launch JSON plus bounded log tails on launch errors. On Linux, `game close` and `game kill` also track matching wrapper processes whose command line includes the configured game executable, so quick relaunches wait for display/session wrappers such as gamescope to tear down before a new launch.
 - If a wrapper-backed `game launch` times out or the wrapper child exits before bridge attachment, the CLI performs one cleanup pass, waits 8 seconds for wrapper/display teardown, and retries the launch once. Retry metadata is reported under `launch.retry` on success, with the full first error (including its startup stage and hint) retained in `launchDiagnostics.previousAttempts[]` in both compact and verbose output. If the retry also fails, see `error.launchRetry` / `error.firstFailure`.
 - `game.launchArgs` may also use array form or shell-word shorthand. Prefer `launchArgs: [--headless, -fastmp, host_standard]`; `launchArgs: "--headless -fastmp host_standard"` is equivalent. Quote arguments that contain spaces, such as `launchArgs: "--profile '/path with spaces/profile.json'"`.

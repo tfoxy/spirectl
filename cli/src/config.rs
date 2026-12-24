@@ -86,7 +86,9 @@ impl AppConfig {
     pub(crate) fn with_yaml_overlay(&self, overlay: YamlValue) -> Result<Self, AppError> {
         let mut merged = serde_yaml::to_value(self).expect("config serializes");
         merge_yaml_value(&mut merged, overlay);
-        deserialize_app_config(merged, Path::new("<test-profile>"))
+        let mut config = deserialize_app_config(merged, Path::new("<test-profile>"))?;
+        config.game.active_instance = self.game.active_instance;
+        Ok(config)
     }
 }
 
@@ -198,6 +200,10 @@ pub(crate) enum ConfigValueSource {
     ExplicitConfig,
     CheckedInConfig,
     LocalConfig,
+    CommandLine,
+    Environment,
+    /// Derived from the active `--instance`.
+    Instance,
 }
 
 impl ConfigValueSource {
@@ -207,6 +213,9 @@ impl ConfigValueSource {
             Self::ExplicitConfig => "explicit-config",
             Self::CheckedInConfig => "checked-in-config",
             Self::LocalConfig => "local-config",
+            Self::CommandLine => "command-line",
+            Self::Environment => "environment",
+            Self::Instance => "instance",
         }
     }
 }
@@ -224,6 +233,17 @@ pub(crate) struct ConfigProvenance {
     pub(crate) mods_dir: ConfigValueSource,
     pub(crate) instances_dir: ConfigValueSource,
     pub(crate) artifacts_dir: ConfigValueSource,
+    pub(crate) user_dir: ConfigValueSource,
+    pub(crate) launch_wrapper: ConfigValueSource,
+    pub(crate) launch_args: ConfigValueSource,
+    pub(crate) allow_window: ConfigValueSource,
+    pub(crate) ipc_path: ConfigValueSource,
+    pub(crate) pipe_name: ConfigValueSource,
+    pub(crate) tcp_address: ConfigValueSource,
+    /// Where the active instance name was selected.
+    pub(crate) instance: ConfigValueSource,
+    /// The `--config` file, which replaces the default stack.
+    pub(crate) explicit_config_file: Option<PathBuf>,
 }
 
 impl Default for ConfigProvenance {
@@ -240,6 +260,15 @@ impl Default for ConfigProvenance {
             mods_dir: ConfigValueSource::Default,
             instances_dir: ConfigValueSource::Default,
             artifacts_dir: ConfigValueSource::Default,
+            user_dir: ConfigValueSource::Default,
+            launch_wrapper: ConfigValueSource::Default,
+            launch_args: ConfigValueSource::Default,
+            allow_window: ConfigValueSource::Default,
+            ipc_path: ConfigValueSource::Default,
+            pipe_name: ConfigValueSource::Default,
+            tcp_address: ConfigValueSource::Default,
+            instance: ConfigValueSource::Default,
+            explicit_config_file: None,
         }
     }
 }
@@ -302,8 +331,9 @@ fn load_app_config_with_provenance(
         let resolved = resolve_config_path(base_dir, path);
         let value = read_yaml_value(&resolved)?;
         let config = deserialize_app_config(value.clone(), &resolved)?;
-        let provenance =
+        let mut provenance =
             config_provenance_from_documents(&[(ConfigValueSource::ExplicitConfig, value)]);
+        provenance.explicit_config_file = Some(resolved);
         return Ok((config, provenance));
     }
 
@@ -338,60 +368,69 @@ fn config_provenance_from_documents(
 ) -> ConfigProvenance {
     let mut provenance = ConfigProvenance::default();
 
-    for (source, document) in documents.iter().rev() {
-        if matches!(provenance.dotnet_tools_path, ConfigValueSource::Default)
-            && yaml_string_present(document, &["tools", "dotnetToolsPath"])
-        {
-            provenance.dotnet_tools_path = *source;
-        }
-        if matches!(provenance.gdre_path, ConfigValueSource::Default)
-            && yaml_string_present(document, &["tools", "gdrePath"])
-        {
-            provenance.gdre_path = *source;
-        }
-        if matches!(provenance.toolchain_dir, ConfigValueSource::Default)
-            && yaml_string_present(document, &["toolchain", "dir"])
-        {
-            provenance.toolchain_dir = *source;
-        }
-        if matches!(provenance.shared_cache_dir, ConfigValueSource::Default)
-            && yaml_string_present(document, &["toolchain", "sharedCacheDir"])
-        {
-            provenance.shared_cache_dir = *source;
-        }
-        if matches!(provenance.profiles_file, ConfigValueSource::Default)
-            && yaml_string_present(document, &["project", "profilesFile"])
-        {
-            provenance.profiles_file = *source;
-        }
-        for (slot, path) in [
-            (&mut provenance.game_path, ["game", "path"]),
-            (&mut provenance.assemblies_dir, ["game", "assembliesDir"]),
-            (&mut provenance.resources_dir, ["game", "resourcesDir"]),
-            (&mut provenance.mods_dir, ["game", "modsDir"]),
-            (&mut provenance.instances_dir, ["instances", "dir"]),
-            (&mut provenance.artifacts_dir, ["artifacts", "dir"]),
-        ] {
-            if matches!(*slot, ConfigValueSource::Default) && yaml_string_present(document, &path) {
-                *slot = *source;
-            }
-        }
+    for (slot, path) in [
+        (
+            &mut provenance.dotnet_tools_path,
+            ["tools", "dotnetToolsPath"],
+        ),
+        (&mut provenance.gdre_path, ["tools", "gdrePath"]),
+        (&mut provenance.toolchain_dir, ["toolchain", "dir"]),
+        (
+            &mut provenance.shared_cache_dir,
+            ["toolchain", "sharedCacheDir"],
+        ),
+        (&mut provenance.profiles_file, ["project", "profilesFile"]),
+        (&mut provenance.game_path, ["game", "path"]),
+        (&mut provenance.assemblies_dir, ["game", "assembliesDir"]),
+        (&mut provenance.resources_dir, ["game", "resourcesDir"]),
+        (&mut provenance.mods_dir, ["game", "modsDir"]),
+        (&mut provenance.instances_dir, ["instances", "dir"]),
+        (&mut provenance.artifacts_dir, ["artifacts", "dir"]),
+        (&mut provenance.user_dir, ["game", "userDir"]),
+        (&mut provenance.ipc_path, ["transport", "ipcPath"]),
+        (&mut provenance.pipe_name, ["transport", "pipeName"]),
+        (&mut provenance.tcp_address, ["transport", "tcpAddress"]),
+        (&mut provenance.instance, ["instances", "default"]),
+    ] {
+        *slot = yaml_value_source(documents, &path, YamlValue::is_string);
+    }
+    // Lists and booleans, so any value counts.
+    for (slot, path) in [
+        (&mut provenance.launch_wrapper, ["game", "launchWrapper"]),
+        (&mut provenance.launch_args, ["game", "launchArgs"]),
+        (&mut provenance.allow_window, ["game", "allowWindow"]),
+    ] {
+        *slot = yaml_value_source(documents, &path, |_| true);
     }
 
     provenance
 }
 
-fn yaml_string_present(value: &YamlValue, path: &[&str]) -> bool {
-    yaml_value_at_path(value, path).is_some_and(YamlValue::is_string)
-}
-
-fn yaml_value_at_path<'a>(value: &'a YamlValue, path: &[&str]) -> Option<&'a YamlValue> {
-    let mut current = value;
-    for segment in path {
-        let map = current.as_mapping()?;
-        current = map.get(YamlValue::String((*segment).to_string()))?;
+/// The newest document that sets `path`. An explicit null, at the key or above it, clears the older
+/// layers in the merge, so it ends the search with no source.
+fn yaml_value_source(
+    documents: &[(ConfigValueSource, YamlValue)],
+    path: &[&str],
+    is_value: fn(&YamlValue) -> bool,
+) -> ConfigValueSource {
+    for (source, document) in documents.iter().rev() {
+        let mut current = Some(document);
+        for segment in path {
+            current = match current {
+                Some(YamlValue::Null) => return ConfigValueSource::Default,
+                Some(value) => value
+                    .as_mapping()
+                    .and_then(|map| map.get(YamlValue::String((*segment).to_string()))),
+                None => None,
+            };
+        }
+        match current {
+            Some(YamlValue::Null) => break,
+            Some(value) if is_value(value) => return *source,
+            _ => {}
+        }
     }
-    Some(current)
+    ConfigValueSource::Default
 }
 
 fn resolve_config_path(base_dir: &Path, path: &Path) -> PathBuf {
@@ -739,6 +778,13 @@ pub struct GameConfig {
     pub launch_args: Vec<String>,
     pub launch_working_dir: Option<String>,
     pub launch_env: BTreeMap<String, String>,
+    /// Let a named instance launch with a window on the desktop. Without it, such a launch is
+    /// refused unless a launch wrapper or a headless display driver keeps the window off screen.
+    pub allow_window: bool,
+    /// Set by the `--instance` overlay. Scoped contexts drop the instance identity but keep the
+    /// config, so the desktop window guard reads this.
+    #[serde(skip)]
+    pub active_instance: bool,
     /// Temporary opt-in: when true, the launcher sets
     /// `SPIRECTL_BRIDGE_ASSET_LOAD_GUARD=1` so the bridge mod installs its
     /// asset-load crash guards (texture + Ancient-event). Those guards replace
@@ -777,6 +823,8 @@ impl Default for GameConfig {
             launch_args: Vec::new(),
             launch_working_dir: None,
             launch_env: BTreeMap::new(),
+            allow_window: false,
+            active_instance: false,
             asset_load_guard: false,
             disable_background_throttle: false,
             stop_command: Vec::new(),

@@ -2,6 +2,9 @@ pub(crate) fn execute_game_install_bridge_json(
     args: GameInstallBridgeArgs,
     context: AppContext<'_>,
 ) -> Result<Value, AppError> {
+    if args.restart {
+        guard_desktop_window(context.config, "game install-bridge", &[], args.allow_window)?;
+    }
     prepare_instance_game_mirror(context, "game install-bridge")?;
     let layout = resolve_live_bridge_layout(context.config, "game install-bridge")?;
     cache_lifecycle_paths(context, &layout, true);
@@ -66,6 +69,7 @@ pub(crate) fn execute_game_install_bridge_json(
                     quiescent_stable_samples: args.quiescent_stable_samples,
                     require_quiescent: false,
                     launch_args: Vec::new(),
+                    allow_window: args.allow_window,
                 },
                 context,
                 LaunchPolicy::ExplicitRelaunch,
@@ -91,6 +95,130 @@ pub(crate) fn execute_game_install_bridge_json(
     }
 
     Ok(result)
+}
+
+/// Refuses a named-instance launch that would open a window on the desktop. It only reads, so
+/// every path that launches, or stops a game in order to launch it, calls it before seeding,
+/// mirroring, building, installing, stopping or writing anything.
+fn guard_desktop_window(
+    config: &AppConfig,
+    command_name: &str,
+    launch_args: &[String],
+    allow_window: bool,
+) -> Result<(), AppError> {
+    let env = |name: &str| std::env::var_os(name);
+    if !cfg!(target_os = "linux")
+        || !launch_would_open_window(config, launch_args, allow_window, env)
+    {
+        return Ok(());
+    }
+    Err(AppError {
+        exit_code: 2,
+        payload: json!({
+            "error": {
+                "code": "launch_would_open_window",
+                "command": command_name,
+                "configKey": "game.launchWrapper",
+                "message": "refusing to launch a named instance: it would open a window on the desktop. Set game.launchWrapper to a headless compositor (for example [\"gamescope\", \"--backend\", \"headless\", \"--\"]) or add --headless to game.launchArgs. To allow the window, set game.allowWindow: true, or pass --allow-window to game launch, game deploy or game install-bridge."
+            }
+        }),
+    })
+}
+
+fn launch_would_open_window(
+    config: &AppConfig,
+    launch_args: &[String],
+    allow_window: bool,
+    inherited_env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> bool {
+    let game = &config.game;
+    game.active_instance
+        && !allow_window
+        && !game.allow_window
+        && game.launch_wrapper.is_empty()
+        && !selects_headless_display(game.launch_args.iter().chain(launch_args))
+        // `launchEnv` overrides what the child inherits; an empty value names no display.
+        && ["DISPLAY", "WAYLAND_DISPLAY"]
+            .into_iter()
+            .any(|name| match game.launch_env.get(name) {
+                Some(value) => !value.is_empty(),
+                None => inherited_env(name).is_some_and(|value| !value.is_empty()),
+            })
+}
+
+/// Reads the display driver as the engine does: `--headless` and `--display-driver <name>` both set
+/// it, the last one wins, and nothing after `--` or `++` is an engine argument.
+fn selects_headless_display<'a>(args: impl IntoIterator<Item = &'a String>) -> bool {
+    let mut args = args.into_iter();
+    let mut headless = false;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--" | "++" => break,
+            "--headless" => headless = true,
+            "--display-driver" => {
+                if let Some(driver) = args.next() {
+                    headless = driver == "headless";
+                }
+            }
+            _ => {}
+        }
+    }
+    headless
+}
+
+/// [`guard_desktop_window`] for a launch request: one that only reattaches to a running game opens
+/// no window.
+fn preflight_launch_window(
+    config: &AppConfig,
+    launch_args: &[String],
+    allow_window: bool,
+    policy: LaunchPolicy,
+) -> Result<(), AppError> {
+    let Err(refusal) = guard_desktop_window(config, "game launch", launch_args, allow_window) else {
+        return Ok(());
+    };
+    if policy == LaunchPolicy::AttachOrLaunch && launch_target_is_running(config, "game launch") {
+        return Ok(());
+    }
+    Err(refusal)
+}
+
+/// [`guard_desktop_window`] for a workflow that installs or deploys before it launches, so that a
+/// refused launch leaves nothing installed. A restarting deploy stops the game and starts another,
+/// so a running one does not excuse it.
+pub(crate) fn preflight_workflow_launch_window(
+    config: &AppConfig,
+    restarting_deploy: bool,
+) -> Result<(), AppError> {
+    if restarting_deploy {
+        return guard_desktop_window(config, "game deploy", &[], false);
+    }
+    preflight_launch_window(config, &[], false, LaunchPolicy::AttachOrLaunch)
+}
+
+/// Read-only form of the launch's process match: resolving a whole launch command creates the user
+/// dir and its data mirror. Only a matching process answers yes: a probe that cannot run is no
+/// reason to let a window open.
+fn launch_target_is_running(config: &AppConfig, command_name: &str) -> bool {
+    // An explicit executable needs no bridge layout, so a broken one cannot hide the running game.
+    let executable = match config.game.launch_executable.as_deref() {
+        Some(path) => Some(resolve_runtime_path(path)),
+        None => resolve_live_bridge_layout(config, command_name)
+            .ok()
+            .and_then(|layout| {
+                derive_launch_executable(&layout.game_path, current_launch_platform()).ok()
+            }),
+    };
+    // No executable, nothing running it.
+    let Some(Ok(launch_executable)) = executable.map(fs::canonicalize) else {
+        return false;
+    };
+    let target = LifecycleProcessTarget {
+        launch_executable,
+        instance_user_dir: config.game.user_dir.as_deref().map(resolve_runtime_path),
+        ..LifecycleProcessTarget::default()
+    };
+    lifecycle_processes(&target, command_name).is_ok_and(|processes| !processes.is_empty())
 }
 
 /// Seeding policy for the relaunch after `install-bridge --restart`.
@@ -233,6 +361,7 @@ pub(crate) fn execute_game_launch_json(
             quiescent_stable_samples: 3,
             require_quiescent: false,
             launch_args: Vec::new(),
+            allow_window: false,
         },
         context,
     )
@@ -605,6 +734,12 @@ fn execute_game_launch_with_policy_json(
     policy: LaunchPolicy,
     settings_policy: InstanceSettingsPolicy,
 ) -> Result<Value, AppError> {
+    preflight_launch_window(
+        context.config,
+        &args.launch_args,
+        args.allow_window,
+        policy,
+    )?;
     prepare_instance_for_command(context, "game launch", settings_policy)?;
     let mut bridge_auto_install = None;
     let result = match execute_game_launch_attempt_json(
@@ -671,7 +806,7 @@ fn execute_game_launch_attempt_json(
     ensure_live_transport(context.config, "game launch")?;
     let layout = resolve_live_bridge_layout(context.config, "game launch")?;
     cache_lifecycle_paths(context, &layout, false);
-    let mod_loadout_plan = resolve_launch_mod_loadout_plan(context.config);
+    let mod_loadout_plan = resolve_launch_mod_loadout_plan(context.config, &args.launch_args);
     let mut effective_launch_args = args.launch_args.clone();
     if mod_loadout_plan.use_nomods_arg && !effective_launch_args.iter().any(|arg| arg == "nomods") {
         effective_launch_args.push("nomods".to_string());
@@ -760,6 +895,14 @@ fn execute_game_launch_attempt_json(
         }
     };
 
+    // Every path from here spawns. A game the preflight saw running may have exited since.
+    guard_desktop_window(
+        context.config,
+        "game launch",
+        &args.launch_args,
+        args.allow_window,
+    )?;
+
     if mod_loadout_plan.should_attach_bridge
         && let Some(report) =
             ensure_launch_bridge_layout(context, &layout, "game launch", is_instance)?
@@ -802,7 +945,6 @@ fn execute_game_launch_attempt_json(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(source) => {
-            let restore = restore_prepared_mod_loadout(&mut prepared_mod_loadout, "game launch");
             let mut error = lifecycle_error(
                 4,
                 "launch_failed",
@@ -812,7 +954,7 @@ fn execute_game_launch_attempt_json(
                     launch.spawn_command
                 ),
             );
-            attach_mod_loadout_restore_to_error(&mut error, restore);
+            restore_mod_loadout_after_failed_launch(&mut error, &mut prepared_mod_loadout, None);
             return Err(error);
         }
     };
@@ -820,80 +962,84 @@ fn execute_game_launch_attempt_json(
     if let Some(observation) = game_process_observation.as_mut() {
         observation.spawn_pid = pid;
     }
-    let (attachment, stability) = if mod_loadout_plan.should_attach_bridge {
-        let attachment = match wait_for_bridge(
-            &layout,
-            args.timeout_ms,
-            args.interval_ms,
-            context,
-            "game launch",
-            Some(&mut child),
-            Some(&steam_log_cursor),
-            Some(&recent_log_cursor),
-            game_process_observation.as_mut(),
-            output_capture.as_ref(),
-        ) {
-            Ok(value) => value,
-            Err(mut error) => {
-                let restore =
-                    restore_prepared_mod_loadout(&mut prepared_mod_loadout, "game launch");
-                attach_mod_loadout_restore_to_error(&mut error, restore);
-                return Err(error);
-            }
+    // Everything that can fail while the game runs is in here, so one place restores the loadout.
+    let waited = (|| -> Result<_, AppError> {
+        let (attachment, stability) = if mod_loadout_plan.should_attach_bridge {
+            let attachment = wait_for_bridge(
+                &layout,
+                args.timeout_ms,
+                args.interval_ms,
+                context,
+                "game launch",
+                Some(&mut child),
+                Some(&steam_log_cursor),
+                Some(&recent_log_cursor),
+                game_process_observation.as_mut(),
+                output_capture.as_ref(),
+            )?;
+            let stability = verify_post_attach_stability(
+                &layout,
+                args.verify_stable_ms,
+                args.interval_ms,
+                context,
+                "game launch",
+                Some(&mut child),
+                Some(&recent_log_cursor),
+            )?;
+            (attachment, stability)
+        } else {
+            restore_after_no_bridge_delay(context.config);
+            (
+                json!({
+                    "status": "skipped",
+                    "reason": "spirectlbridge_not_enabled",
+                    "message": "Bridge attachment was skipped because the configured game.modLoadout.enabled list does not include spirectlbridge."
+                }),
+                json!({
+                    "requestedMs": args.verify_stable_ms,
+                    "stable": true,
+                    "skipped": true,
+                    "reason": "bridge_attachment_skipped"
+                }),
+            )
         };
-        let stability = match verify_post_attach_stability(
-            &layout,
-            args.verify_stable_ms,
-            args.interval_ms,
-            context,
-            "game launch",
-            Some(&mut child),
-            Some(&recent_log_cursor),
-        ) {
-            Ok(value) => value,
-            Err(mut error) => {
-                let restore =
-                    restore_prepared_mod_loadout(&mut prepared_mod_loadout, "game launch");
-                attach_mod_loadout_restore_to_error(&mut error, restore);
-                return Err(error);
-            }
+        let quiescence = if mod_loadout_plan.should_attach_bridge {
+            wait_for_quiescence(
+                context,
+                "game launch",
+                args.wait_quiescent_ms,
+                args.quiescent_stable_samples,
+                args.require_quiescent,
+            )?
+        } else {
+            None
         };
-        (attachment, stability)
-    } else {
-        restore_after_no_bridge_delay(context.config);
-        (
-            json!({
-                "status": "skipped",
-                "reason": "spirectlbridge_not_enabled",
-                "message": "Bridge attachment was skipped because the configured game.modLoadout.enabled list does not include spirectlbridge."
-            }),
-            json!({
-                "requestedMs": args.verify_stable_ms,
-                "stable": true,
-                "skipped": true,
-                "reason": "bridge_attachment_skipped"
-            }),
-        )
-    };
-    let quiescence = if mod_loadout_plan.should_attach_bridge {
-        match wait_for_quiescence(
-            context,
-            "game launch",
-            args.wait_quiescent_ms,
-            args.quiescent_stable_samples,
-            args.require_quiescent,
-        ) {
-            Ok(value) => value,
-            Err(mut error) => {
-                let restore =
-                    restore_prepared_mod_loadout(&mut prepared_mod_loadout, "game launch");
-                attach_mod_loadout_restore_to_error(&mut error, restore);
-                return Err(error);
-            }
+        Ok((attachment, stability, quiescence))
+    })();
+    let (attachment, stability, quiescence) = match waited {
+        Ok(waited) => waited,
+        Err(mut error) => {
+            find_wrapped_game(
+                &mut prepared_mod_loadout,
+                &launch,
+                &target,
+                game_process_observation.as_ref(),
+            );
+            restore_mod_loadout_after_failed_launch(
+                &mut error,
+                &mut prepared_mod_loadout,
+                Some(&mut child),
+            );
+            return Err(error);
         }
-    } else {
-        None
     };
+    // Matched before restoring: a game that has already exited cannot overwrite what is restored.
+    find_wrapped_game(
+        &mut prepared_mod_loadout,
+        &launch,
+        &target,
+        game_process_observation.as_ref(),
+    );
     let mod_loadout_restore =
         restore_prepared_mod_loadout(&mut prepared_mod_loadout, "game launch");
     let _mod_loadout_post_exit_restore = schedule_prepared_mod_loadout_post_exit_restore(
@@ -1567,12 +1713,17 @@ struct LaunchModLoadoutPlan {
     requested_enabled_ids: Vec<String>,
     use_nomods_arg: bool,
     should_attach_bridge: bool,
+    client_id: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
 struct PreparedModLoadout {
     settings_files: Vec<PreparedModLoadoutFile>,
     seeded_settings: Option<Value>,
+    client_profile: Option<Value>,
+    /// The game processes behind a wrapper, or why none were found. `None` when the spawned
+    /// process is the game.
+    wrapped_game: Option<Result<Vec<u32>, String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1581,6 +1732,10 @@ struct PreparedModLoadoutFile {
     backup_path: Option<PathBuf>,
     temporary: bool,
     changed: bool,
+    /// Written for this launch where no file existed: restoring it means removing it.
+    created: bool,
+    /// The exit restore waits on the exit itself; the polling helper does not take this file.
+    requires_exit_event: bool,
     requested_enabled_ids: Vec<String>,
     effective_enabled_ids: Vec<String>,
     disabled_ids: Vec<String>,
@@ -1596,13 +1751,18 @@ struct SavedModEntry {
     source: String,
 }
 
-fn resolve_launch_mod_loadout_plan(config: &AppConfig) -> LaunchModLoadoutPlan {
+fn resolve_launch_mod_loadout_plan(
+    config: &AppConfig,
+    launch_args: &[String],
+) -> LaunchModLoadoutPlan {
+    let client_id = launch_client_id(config.game.launch_args.iter().chain(launch_args));
     let Some(enabled) = config.game.mod_loadout.enabled.as_ref() else {
         return LaunchModLoadoutPlan {
             configured: false,
             requested_enabled_ids: Vec::new(),
             use_nomods_arg: false,
             should_attach_bridge: true,
+            client_id,
         };
     };
 
@@ -1616,7 +1776,25 @@ fn resolve_launch_mod_loadout_plan(config: &AppConfig) -> LaunchModLoadoutPlan {
         use_nomods_arg: requested_enabled_ids.is_empty(),
         requested_enabled_ids,
         should_attach_bridge,
+        client_id,
     }
+}
+
+/// The game's `-clientId N` / `-clientId=N` argument; the last numeric one counts.
+fn launch_client_id<'a>(args: impl IntoIterator<Item = &'a String>) -> Option<u64> {
+    let mut args = args.into_iter().peekable();
+    let mut client_id = None;
+    while let Some(arg) = args.next() {
+        let value = if arg == "-clientId" {
+            args.peek().map(|value| value.as_str())
+        } else {
+            arg.strip_prefix("-clientId=")
+        };
+        if let Some(id) = value.and_then(|value| value.parse().ok()) {
+            client_id = Some(id);
+        }
+    }
+    client_id
 }
 
 fn normalized_mod_ids(ids: &[String]) -> Vec<String> {
@@ -1646,11 +1824,43 @@ fn prepare_launch_mod_loadout(
     let candidates = resolve_mod_settings_files(config, None, command_name, is_instance)?;
     let installed_mods = enumerate_installed_mod_entries(command_name, &layout.mods_dir)?;
     let workshop_mods = enumerate_workshop_mod_entries(command_name, &layout.game_path)?;
+    let (client_path, client_profile) =
+        resolve_client_profile(config, plan.client_id, &candidates.paths);
+    let mut targets = Vec::new();
+    for settings_path in &candidates.paths {
+        let settings = read_settings_save_json(settings_path, command_name)?;
+        targets.push((settings_path.clone(), settings, false, false));
+    }
+    if let Some(client_path) = client_path {
+        // The game reads `default/1` without `-clientId`, so that is the profile to copy.
+        let default_profile = sts2_settings_root(config)
+            .map(|root| root.join("default/1/settings.save"));
+        let template = targets
+            .iter()
+            .find(|target| Some(&target.0) == default_profile.as_ref())
+            .unwrap_or(&targets[0])
+            .1
+            .clone();
+        let created = client_path.symlink_metadata().is_err();
+        let mut settings = if created {
+            template.clone()
+        } else {
+            read_settings_save_json(&client_path, command_name)?
+        };
+        // A client that started without this file saved it with no mod list.
+        let initialized = !created
+            && read_mod_entries_from_settings(&mut settings, command_name, &client_path).is_err()
+            && settings.is_object();
+        if initialized {
+            settings["mod_settings"] = template["mod_settings"].clone();
+        }
+        targets.push((client_path, settings, created, initialized));
+    }
+    let client_file = client_settings_path(config, plan.client_id);
     // Validate every rewrite before changing any profile.
     let mut rewrites = Vec::new();
-    for settings_path in candidates.paths {
-        let mut settings = read_settings_save_json(&settings_path, command_name)?;
-        let rewrite = rewrite_settings_mod_allowlist(
+    for (settings_path, mut settings, created, initialized) in targets {
+        let mut rewrite = rewrite_settings_mod_allowlist(
             &mut settings,
             &installed_mods,
             &workshop_mods,
@@ -1658,25 +1868,39 @@ fn prepare_launch_mod_loadout(
             command_name,
             &settings_path,
         )?;
-        rewrites.push((settings_path, settings, rewrite));
+        rewrite.changed |= created || initialized;
+        rewrites.push((settings_path, settings, rewrite, created));
     }
 
     let mut prepared = PreparedModLoadout {
         settings_files: Vec::new(),
         seeded_settings: candidates.seeded_settings,
+        client_profile,
+        wrapped_game: None,
     };
-    for (settings_path, settings, rewrite) in rewrites {
+    for (settings_path, settings, rewrite, created) in rewrites {
         let result = (|| {
-            let backup_path = if rewrite.changed {
+            // The game writes its client profile while it runs, so a temporary loadout puts that
+            // file back even when the allowlist already matched.
+            let is_client_file = client_file
+                .as_deref()
+                .is_some_and(|client| same_settings_file(client, &settings_path));
+            let put_back = config.game.mod_loadout.temporary && is_client_file;
+            let backup_path = if (rewrite.changed || put_back) && !created {
                 Some(backup_settings_save(command_name, &settings_path)?)
             } else {
                 None
             };
+            // The polling helper covers only a discovered profile the allowlist changed.
+            let requires_exit_event =
+                !rewrite.changed || !candidates.paths.contains(&settings_path);
             prepared.settings_files.push(PreparedModLoadoutFile {
                 settings_path: settings_path.clone(),
                 backup_path,
                 temporary: config.game.mod_loadout.temporary,
                 changed: rewrite.changed,
+                created,
+                requires_exit_event,
                 requested_enabled_ids: plan.requested_enabled_ids.clone(),
                 effective_enabled_ids: rewrite.effective_enabled_ids,
                 disabled_ids: rewrite.disabled_ids,
@@ -1684,6 +1908,9 @@ fn prepare_launch_mod_loadout(
                 restore: None,
                 post_exit_restore: None,
             });
+            if created && let Some(parent) = settings_path.parent() {
+                fs::create_dir_all(parent).map_err(io_lifecycle_error(command_name))?;
+            }
             if rewrite.changed {
                 write_settings_save_json(command_name, &settings_path, &settings)?;
             }
@@ -1700,6 +1927,54 @@ fn prepare_launch_mod_loadout(
         }
     }
     Ok(Some(prepared))
+}
+
+/// The settings file the game reads for `-clientId N` when Steam is off.
+fn client_settings_path(config: &AppConfig, client_id: Option<u64>) -> Option<PathBuf> {
+    let client_id = client_id?;
+    sts2_settings_root(config).map(|root| root.join(format!("default/{client_id}/settings.save")))
+}
+
+fn same_settings_file(left: &Path, right: &Path) -> bool {
+    left == right
+        || fs::canonicalize(left)
+            .is_ok_and(|left| fs::canonicalize(right).is_ok_and(|right| left == right))
+}
+
+/// Where `-clientId N` sends the game for its settings when Steam is off: the file to add to the
+/// rewrite set, if any, and the launch report saying whether it is covered.
+fn resolve_client_profile(
+    config: &AppConfig,
+    client_id: Option<u64>,
+    candidates: &[PathBuf],
+) -> (Option<PathBuf>, Option<Value>) {
+    let Some(client_id) = client_id else {
+        return (None, None);
+    };
+    let Some(path) = client_settings_path(config, Some(client_id)) else {
+        let report = json!({
+            "clientId": client_id,
+            "covered": false,
+            "reason": "profile_root_unknown"
+        });
+        return (None, Some(report));
+    };
+    let listed = candidates
+        .iter()
+        .any(|candidate| same_settings_file(&path, candidate));
+    let explicit = !matches!(
+        config.game.mod_loadout.settings_file.trim(),
+        "" | "auto"
+    );
+    let mut report = json!({
+        "clientId": client_id,
+        "settingsFile": path.display().to_string(),
+        "covered": listed || !explicit
+    });
+    if explicit && !listed {
+        report["reason"] = json!("explicit_settings_file");
+    }
+    ((!explicit && !listed).then_some(path), Some(report))
 }
 
 fn restore_after_no_bridge_delay(config: &AppConfig) {
@@ -1751,7 +2026,9 @@ fn restore_prepared_mod_loadout_file(
         return restore;
     }
 
-    let restore = if let Some(backup_path) = prepared.backup_path.as_ref() {
+    let restore = if prepared.created {
+        remove_created_settings_file(&prepared.settings_path)
+    } else if let Some(backup_path) = prepared.backup_path.as_ref() {
         match fs::copy(backup_path, &prepared.settings_path) {
             Ok(_) => json!({
                 "status": "restored",
@@ -1778,12 +2055,95 @@ fn restore_prepared_mod_loadout_file(
     restore
 }
 
+fn remove_created_settings_file(path: &Path) -> Value {
+    match fs::remove_file(path) {
+        Err(source) if source.kind() != std::io::ErrorKind::NotFound => json!({
+            "status": "failed",
+            "settingsFile": path.display().to_string(),
+            "error": source.to_string()
+        }),
+        _ => json!({
+            "status": "removed",
+            "settingsFile": path.display().to_string()
+        }),
+    }
+}
+
 fn attach_mod_loadout_restore_to_error(error: &mut AppError, restore: Value) {
     if restore.is_null() {
         return;
     }
     if let Some(object) = error.payload.as_object_mut() {
         object.insert("modLoadoutRestore".to_string(), restore);
+    }
+}
+
+/// A wrapper can exit before its game, so the exit cleanup of a wrapper launch waits on the game:
+/// the processes attachment matched, or else one match made here.
+fn find_wrapped_game(
+    prepared: &mut Option<PreparedModLoadout>,
+    launch: &LaunchCommand,
+    target: &LifecycleProcessTarget,
+    observation: Option<&LaunchGameProcessObservation>,
+) {
+    let Some(prepared) = prepared.as_mut() else {
+        return;
+    };
+    if launch.wrapper_command.is_none() || agent_host_launch_enabled() {
+        return;
+    }
+    let mut pids = observation
+        .map(LaunchGameProcessObservation::matched_pids)
+        .unwrap_or_default();
+    if pids.is_empty() {
+        match lifecycle_processes(target, "game launch") {
+            Ok(processes) => pids = process_pids(&processes),
+            Err(error) => {
+                let message = error.payload["error"]["message"].as_str();
+                prepared.wrapped_game = Some(Err(message.unwrap_or_default().to_string()));
+                return;
+            }
+        }
+    }
+    prepared.wrapped_game = Some(if pids.is_empty() {
+        Err("no process matched the game executable behind the launch wrapper".to_string())
+    } else {
+        Ok(pids)
+    });
+}
+
+/// Restores the loadout of a launch that failed after preparing it, and reports that in the error.
+/// A game that is still running also gets the exit helpers: it saves its settings on the way out.
+fn restore_mod_loadout_after_failed_launch(
+    error: &mut AppError,
+    prepared: &mut Option<PreparedModLoadout>,
+    child: Option<&mut std::process::Child>,
+) {
+    // Asked before restoring: a game that has already exited cannot overwrite what is restored now.
+    let spawned = child.map(|child| (child.id(), matches!(child.try_wait(), Ok(Some(_)))));
+    let restore = restore_prepared_mod_loadout(prepared, "game launch");
+    attach_mod_loadout_restore_to_error(error, restore);
+    // Behind a wrapper the game can outlive the process that was spawned.
+    let wrapped = prepared
+        .as_ref()
+        .is_some_and(|prepared| prepared.wrapped_game.is_some());
+    if let Some((pid, exited)) = spawned
+        && (wrapped || !exited)
+    {
+        for file in prepared.iter_mut().flat_map(|p| &mut p.settings_files) {
+            file.requires_exit_event = true;
+        }
+        let post_exit =
+            schedule_prepared_mod_loadout_post_exit_restore(prepared, pid, "game launch");
+        if !post_exit.is_null() {
+            error.payload["modLoadoutPostExitRestore"] = post_exit;
+        }
+    }
+    if let Some(client_profile) = prepared
+        .as_ref()
+        .and_then(|prepared| prepared.client_profile.as_ref())
+    {
+        error.payload["modLoadout"] = json!({ "clientProfile": client_profile });
     }
 }
 
@@ -1795,16 +2155,242 @@ fn schedule_prepared_mod_loadout_post_exit_restore(
     let Some(prepared) = prepared.as_mut() else {
         return Value::Null;
     };
+    // The processes an exit event is awaited from; the polling helper watches the spawned one.
+    let game = match &prepared.wrapped_game {
+        None => Ok(std::slice::from_ref(&pid)),
+        Some(Ok(pids)) => Ok(pids.as_slice()),
+        Some(Err(reason)) => Err(reason.as_str()),
+    };
     let mut reports = Vec::new();
     for file in &mut prepared.settings_files {
-        let report = file
-            .post_exit_restore
-            .clone()
-            .unwrap_or_else(|| schedule_mod_loadout_post_exit_restore(file, pid, command_name));
+        let report = file.post_exit_restore.clone().unwrap_or_else(|| {
+            let path = file.settings_path.as_path();
+            match &file.backup_path {
+                _ if file.created && file.temporary => {
+                    schedule_post_exit_event(ExitAction::Remove(path), game)
+                }
+                Some(backup) if file.temporary && file.requires_exit_event => {
+                    schedule_post_exit_event(ExitAction::Restore { path, backup }, game)
+                }
+                _ => schedule_mod_loadout_post_exit_restore(file, pid, command_name),
+            }
+        });
         file.post_exit_restore = Some(report.clone());
         reports.push(report);
     }
     mod_loadout_restore_report(reports)
+}
+
+/// Cleans a settings file up again once the game has exited, since the game saves its settings
+/// during shutdown. It waits on the exit itself; without such an event, or without a game process
+/// to wait on, the cleanup already made is the only one.
+fn schedule_post_exit_event(action: ExitAction<'_>, game: Result<&[u32], &str>) -> Value {
+    let (name, path, backup) = match action {
+        ExitAction::Remove(path) => ("remove", path, None),
+        ExitAction::Restore { path, backup } => ("restore", path, Some(backup)),
+    };
+    let mut report = match game.map(|pids| (pids, spawn_after_exit(action, pids))) {
+        Ok((pids, Ok(watcher_pid))) => json!({
+            "status": "scheduled",
+            "action": name,
+            "pids": pids,
+            "watcherPid": watcher_pid
+        }),
+        Ok((pids, Err(source))) => json!({
+            "status": "unsupported",
+            "pids": pids,
+            "error": source.to_string(),
+            "message": "This settings file is cleaned up now only; the game may write it again when it exits."
+        }),
+        Err(reason) => json!({
+            "status": "not_scheduled",
+            "reason": "game_process_not_found",
+            "error": reason,
+            "message": "This settings file is cleaned up now only; no game process was found to wait on."
+        }),
+    };
+    report["settingsFile"] = json!(path.display().to_string());
+    if let Some(backup) = backup {
+        report["backupPath"] = json!(backup.display().to_string());
+    }
+    report
+}
+
+/// What a watcher does to a settings file once the game has exited.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+enum ExitAction<'a> {
+    Remove(&'a Path),
+    Restore { path: &'a Path, backup: &'a Path },
+}
+
+/// Forks a detached watcher that sleeps on a pidfd of each of `pids` and performs `action` once all
+/// have exited. Returns the watcher's pid.
+#[cfg(target_os = "linux")]
+fn spawn_after_exit(action: ExitAction<'_>, pids: &[u32]) -> std::io::Result<u32> {
+    use std::ffi::{CString, c_char, c_long, c_ulong};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    #[repr(C)]
+    struct PollFd {
+        fd: i32,
+        events: i16,
+        revents: i16,
+    }
+    unsafe extern "C" {
+        fn syscall(number: c_long, ...) -> c_long;
+        fn fork() -> i32;
+        fn setsid() -> i32;
+        fn dup2(old: i32, new: i32) -> i32;
+        fn poll(fds: *mut PollFd, count: c_ulong, timeout_ms: i32) -> i32;
+        fn unlink(path: *const c_char) -> i32;
+        fn open(path: *const c_char, flags: i32, ...) -> i32;
+        fn creat(path: *const c_char, mode: u32) -> i32;
+        fn read(fd: i32, buffer: *mut u8, count: usize) -> isize;
+        fn write(fd: i32, buffer: *const u8, count: usize) -> isize;
+        fn _exit(status: i32) -> !;
+    }
+    const SYS_CLOSE_RANGE: c_long = 436;
+    const SYS_PIDFD_OPEN: c_long = 434;
+    const POLLIN: i16 = 1;
+    const O_RDONLY: i32 = 0;
+    const ESRCH: i32 = 3;
+
+    // Everything that allocates happens before the fork.
+    let c_path = |path: &Path| CString::new(path.as_os_str().as_bytes());
+    let (path, backup) = match action {
+        ExitAction::Remove(path) => (c_path(path)?, None),
+        ExitAction::Restore { path, backup } => (c_path(path)?, Some(c_path(backup)?)),
+    };
+    let null = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/null")?;
+    let mut exits = Vec::with_capacity(pids.len());
+    for &pid in pids {
+        let pidfd = unsafe { syscall(SYS_PIDFD_OPEN, pid as c_long, 0 as c_long) };
+        if pidfd < 0 {
+            let error = std::io::Error::last_os_error();
+            // Gone since it was matched: nothing to wait for, so the action is due.
+            if error.raw_os_error() == Some(ESRCH) {
+                continue;
+            }
+            return Err(error);
+        }
+        exits.push(unsafe { OwnedFd::from_raw_fd(pidfd as i32) });
+    }
+    exits.sort_by_key(AsRawFd::as_raw_fd);
+
+    // SAFETY: the child makes only async-signal-safe calls and leaves through `_exit`.
+    match unsafe { fork() } {
+        -1 => Err(std::io::Error::last_os_error()),
+        0 => unsafe {
+            setsid();
+            // Hold none of the CLI's pipes: a caller reading its output waits for them to close.
+            for standard in 0..3 {
+                dup2(null.as_raw_fd(), standard);
+            }
+            let mut next = 3;
+            for exit in &exits {
+                let fd = exit.as_raw_fd();
+                if fd > next {
+                    syscall(
+                        SYS_CLOSE_RANGE,
+                        next as c_long,
+                        (fd - 1) as c_long,
+                        0 as c_long,
+                    );
+                }
+                next = next.max(fd + 1);
+            }
+            syscall(
+                SYS_CLOSE_RANGE,
+                next as c_long,
+                u32::MAX as c_long,
+                0 as c_long,
+            );
+            for exit in &exits {
+                let mut exit = PollFd {
+                    fd: exit.as_raw_fd(),
+                    events: POLLIN,
+                    revents: 0,
+                };
+                while poll(&mut exit, 1, -1) < 0 {
+                    if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                        _exit(1);
+                    }
+                }
+            }
+            let Some(backup) = backup.as_ref() else {
+                unlink(path.as_ptr());
+                _exit(0)
+            };
+            // The backup opens first, so a missing one leaves the settings file as it is.
+            let source = open(backup.as_ptr(), O_RDONLY);
+            if source < 0 {
+                _exit(1);
+            }
+            let target = creat(path.as_ptr(), 0o644);
+            if target < 0 {
+                _exit(1);
+            }
+            let mut buffer = [0u8; 4096];
+            loop {
+                let count = read(source, buffer.as_mut_ptr(), buffer.len());
+                if count <= 0 {
+                    _exit(i32::from(count < 0));
+                }
+                let mut written = 0;
+                while written < count as usize {
+                    let rest = &buffer[written..count as usize];
+                    let step = write(target, rest.as_ptr(), rest.len());
+                    if step <= 0 {
+                        _exit(1);
+                    }
+                    written += step as usize;
+                }
+            }
+        },
+        watcher => Ok(watcher as u32),
+    }
+}
+
+#[cfg(windows)]
+fn spawn_after_exit(action: ExitAction<'_>, pids: &[u32]) -> std::io::Result<u32> {
+    use std::os::windows::process::CommandExt;
+
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+    let quoted = |path: &Path| powershell_single_quote(&path.display().to_string());
+    let then = match action {
+        ExitAction::Remove(path) => format!(
+            "Remove-Item -LiteralPath '{}' -Force -ErrorAction SilentlyContinue",
+            quoted(path)
+        ),
+        ExitAction::Restore { path, backup } => format!(
+            "Copy-Item -LiteralPath '{}' -Destination '{}' -Force",
+            quoted(backup),
+            quoted(path)
+        ),
+    };
+    // `Wait-Process` returns once every listed process has exited.
+    let ids = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let script = format!("Wait-Process -Id {ids} -ErrorAction SilentlyContinue; {then}");
+    Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .spawn()
+        .map(|watcher| watcher.id())
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn spawn_after_exit(_action: ExitAction<'_>, _pids: &[u32]) -> std::io::Result<u32> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(unix)]
@@ -1967,7 +2553,7 @@ fn schedule_mod_loadout_post_exit_restore(
     pid: u32,
     _command_name: &str,
 ) -> Value {
-    if !prepared.temporary || !prepared.changed || prepared.backup_path.is_none() {
+    if !prepared.temporary || prepared.backup_path.is_none() {
         return json!({
             "status": "not_needed",
             "settingsFile": prepared.settings_path.display().to_string()
@@ -2026,7 +2612,7 @@ fn launch_mod_loadout_json(
         .filter(|seeded| !seeded.is_null() && seeded["status"] != "skipped")
         .or(prepared.seeded_settings.as_ref());
     let first = &prepared.settings_files[0];
-    json!({
+    let mut report = json!({
         "configured": true,
         "mode": "allowlist",
         "settingsFile": first.settings_path.display().to_string(),
@@ -2044,6 +2630,7 @@ fn launch_mod_loadout_json(
         "settingsFiles": prepared.settings_files.iter().map(|file| json!({
             "path": file.settings_path.display().to_string(),
             "changed": file.changed,
+            "created": file.created,
             "backupPath": file.backup_path.as_ref().map(|path| path.display().to_string()),
             "effectiveEnabledIds": file.effective_enabled_ids,
             "disabledIds": file.disabled_ids,
@@ -2051,7 +2638,11 @@ fn launch_mod_loadout_json(
             "restore": file.restore,
             "postExitRestore": file.post_exit_restore,
         })).collect::<Vec<_>>()
-    })
+    });
+    if let Some(client_profile) = prepared.client_profile.as_ref() {
+        report["clientProfile"] = client_profile.clone();
+    }
+    report
 }
 
 #[derive(Debug)]

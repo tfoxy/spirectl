@@ -739,10 +739,17 @@ fn execute_project_profile_run_json(
         )
     })?;
 
+    let window_check = launch_window_check(&profile.steps);
     let mut steps = Vec::new();
-    for step in &profile.steps {
+    for (index, step) in profile.steps.iter().enumerate() {
         let started = Instant::now();
-        match execute_profile_step(step, &loaded.base_dir, context) {
+        let allowed = match window_check {
+            Some((first_install, restarting_deploy)) if first_install == index => {
+                lifecycle::preflight_workflow_launch_window(context.config, restarting_deploy)
+            }
+            _ => Ok(()),
+        };
+        match allowed.and_then(|()| execute_profile_step(step, &loaded.base_dir, context)) {
             Ok(result) => steps.push(json!({
                 "kind": step.kind.as_str(),
                 "status": "ok",
@@ -773,6 +780,25 @@ fn execute_project_profile_run_json(
         "sourcePath": loaded.path.display().to_string(),
         "steps": steps,
     }))
+}
+
+/// For a profile that installs or deploys before it launches: the first such step, where the
+/// window guard has to answer so that a refused launch leaves nothing installed, and whether a
+/// deploy restarts the game.
+fn launch_window_check(steps: &[ProfileStep]) -> Option<(usize, bool)> {
+    let first_install = steps.iter().position(|step| {
+        matches!(
+            step.kind,
+            ProfileStepKind::InstallBridge | ProfileStepKind::Deploy
+        )
+    })?;
+    let restarting_deploy = steps
+        .iter()
+        .any(|step| matches!(step.kind, ProfileStepKind::Deploy) && step.restart());
+    let launches = steps[first_install..]
+        .iter()
+        .any(|step| matches!(step.kind, ProfileStepKind::Launch));
+    (restarting_deploy || launches).then_some((first_install, restarting_deploy))
 }
 
 pub(crate) fn project_profile_exists(loaded: &LoadedProfilesFile, name: &str) -> bool {
@@ -1238,6 +1264,7 @@ fn execute_profile_step(
                 quiescent_stable_samples: 3,
                 require_quiescent: false,
                 launch_args: Vec::new(),
+                allow_window: false,
             },
             context,
         ),

@@ -198,9 +198,8 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
-        env = "SPIRECTL_INSTANCE",
         value_name = "NAME",
-        help = "Target a named game instance (own bridge socket + Godot user-dir). Use 'auto' to allocate a random name."
+        help = "Target a named game instance (own bridge socket + Godot user-dir; env: SPIRECTL_INSTANCE). Use 'auto' to allocate a random name."
     )]
     pub instance: Option<String>,
 
@@ -261,8 +260,8 @@ pub enum Commands {
     Test(TestCommand),
 }
 
-/// Read-only config surface. `config resolve` prints the install paths the CLI itself would use,
-/// already absolute, so scripts never re-parse `sts2.local.yaml` by hand.
+/// Read-only config surface. `config resolve` prints the install paths and launch target the CLI
+/// itself would use, so scripts never re-parse `sts2.local.yaml` by hand.
 #[derive(Debug, Clone, Args)]
 pub struct ConfigCommand {
     #[command(subcommand)]
@@ -271,14 +270,15 @@ pub struct ConfigCommand {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum ConfigSubcommand {
-    /// Resolve config into absolute install paths, with the source of each value.
+    /// Resolve config into install paths and the launch target, with the source of each value.
     Resolve(ConfigResolveArgs),
 }
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct ConfigResolveArgs {
     /// Limit output to these keys: gamePath, assembliesDir, resourcesDir, modsDir,
-    /// instancesDir, artifactsDir. Omit for all of them.
+    /// instancesDir, artifactsDir, userDir, endpoint, instance, launchWrapper, launchArgs,
+    /// allowWindow. Omit for all of them.
     #[arg(value_name = "KEY")]
     pub keys: Vec<String>,
 }
@@ -2293,6 +2293,10 @@ pub struct GameInstallBridgeArgs {
     /// Skip profile seeding and mod load-order updates.
     #[arg(long = "skip-mod-load-order")]
     pub skip_mod_load_order: bool,
+
+    /// Let a named instance open a window on the desktop.
+    #[arg(long = "allow-window")]
+    pub allow_window: bool,
 }
 
 impl Default for GameInstallBridgeArgs {
@@ -2310,6 +2314,7 @@ impl Default for GameInstallBridgeArgs {
             require_quiescent: false,
             settings_root: None,
             skip_mod_load_order: false,
+            allow_window: false,
         }
     }
 }
@@ -2437,6 +2442,10 @@ pub struct GameLaunchArgs {
 
     #[arg(last = true)]
     pub launch_args: Vec<String>,
+
+    /// Let a named instance open a window on the desktop.
+    #[arg(long = "allow-window")]
+    pub allow_window: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -2480,6 +2489,10 @@ pub struct DeployArgs {
     /// Arguments passed straight through to the game executable on --restart.
     #[arg(last = true)]
     pub launch_args: Vec<String>,
+
+    /// Let a named instance open a window on the desktop.
+    #[arg(long = "allow-window")]
+    pub allow_window: bool,
 }
 
 #[derive(Debug, Clone, Subcommand)]

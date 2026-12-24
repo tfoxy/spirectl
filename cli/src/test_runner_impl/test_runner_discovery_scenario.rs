@@ -409,6 +409,7 @@ fn execute_step(
                 quiescent_stable_samples: args.quiescent_stable_samples,
                 require_quiescent: args.require_quiescent,
                 launch_args: args.launch_args.clone(),
+                allow_window: false,
             },
             context,
         ),

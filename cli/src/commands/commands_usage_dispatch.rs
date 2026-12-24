@@ -12,15 +12,16 @@ use super::{
 };
 use crate::{
     ActCommand, ActSubcommand, AppConfig, AssetSubcommand, BreakpointSubcommand, Cli,
-    CodeSubcommand, CombatCommand, CombatSubcommand, Commands, ConfigSubcommand,
-    DebugSessionSubcommand, DebugSubcommand, DevCommand, DevSceneSubcommand, DevSubcommand,
-    EventsArgs, FixtureSubcommand, GameModsSubcommand, GameSubcommand, InspectSubcommand,
-    LoadedConfig, LogsArgs, MapCommand, MapSubcommand, ModReloadSubcommand, ModelCommand,
-    MouseSubcommand, ReferenceCommand, ScenarioSubcommand, ServiceCommand, ServiceSubcommand,
-    SkillSubcommand, SnapshotSubcommand, StateArgs, StateViewArg, TestSubcommand, bridge_client,
-    completion, execute_combat_preview_json, execute_map_drawings_json, execute_models_json,
-    execute_reference_json, execute_state_json, handle_completion, handle_inspect,
-    render_value_success, render_value_success_compact_json, stdout_write_error,
+    CodeSubcommand, CombatCommand, CombatSubcommand, Commands, ConfigProvenance, ConfigSubcommand,
+    ConfigValueSource, DebugSessionSubcommand, DebugSubcommand, DevCommand, DevSceneSubcommand,
+    DevSubcommand, EventsArgs, FixtureSubcommand, GameModsSubcommand, GameSubcommand,
+    InspectSubcommand, LoadedConfig, LogsArgs, MapCommand, MapSubcommand, ModReloadSubcommand,
+    ModelCommand, MouseSubcommand, ReferenceCommand, ScenarioSubcommand, ServiceCommand,
+    ServiceSubcommand, SkillSubcommand, SnapshotSubcommand, StateArgs, StateViewArg,
+    TestSubcommand, bridge_client, completion, execute_combat_preview_json,
+    execute_map_drawings_json, execute_models_json, execute_reference_json, execute_state_json,
+    handle_completion, handle_inspect, render_value_success, render_value_success_compact_json,
+    stdout_write_error,
 };
 use crate::{
     AppContext, AppError, RenderedCommand, automation_service, bridge, project, project_scaffold,
@@ -392,19 +393,23 @@ fn resolve_instance_and_config(
     ),
     AppError,
 > {
-    let loaded_config = LoadedConfig::load(cli.config.as_deref())?;
+    let mut loaded_config = LoadedConfig::load(cli.config.as_deref())?;
     let mut effective_config = loaded_config.config.clone();
     if matches!(cli.command, Commands::Cache(_)) {
         return Ok((loaded_config, effective_config, None));
     }
-    let instance_name =
-        cli.instance
-            .as_deref()
-            .or(loaded_config.config.instances.default_name.as_deref());
+    let instance_env =
+        std::env::var_os("SPIRECTL_INSTANCE").map(|value| value.to_string_lossy().into_owned());
+    let instance_name = cli
+        .instance
+        .as_deref()
+        .or(instance_env.as_deref())
+        .or(loaded_config.config.instances.default_name.as_deref());
+    let endpoint_env = std::env::var("SPIRECTL_ENDPOINT").ok();
     crate::endpoint::apply_override(
         &mut effective_config,
         cli.endpoint.as_deref(),
-        std::env::var("SPIRECTL_ENDPOINT").ok().as_deref(),
+        endpoint_env.as_deref(),
         instance_name,
     )?;
     if cli.isolated_build && instance_name.is_none() {
@@ -423,6 +428,14 @@ fn resolve_instance_and_config(
     if let Some(ctx) = &instance_ctx {
         ctx.apply_overlay(&mut effective_config);
     }
+    record_override_sources(
+        &mut loaded_config.provenance,
+        cli,
+        &effective_config,
+        endpoint_env.is_some(),
+        instance_env.is_some(),
+        instance_ctx.as_ref(),
+    );
     // Point the bridge's failure-log scans at THIS run's game user dir — the
     // instance's, or one the config names — before any bridge call can fail.
     // Both `run_cli` and `run_cli_streaming` come through here, so this is the
@@ -435,6 +448,50 @@ fn resolve_instance_and_config(
             .map(std::path::PathBuf::from),
     );
     Ok((loaded_config, effective_config, instance_ctx))
+}
+
+/// Credits the values a flag, the environment or `--instance` put over the config files.
+fn record_override_sources(
+    provenance: &mut ConfigProvenance,
+    cli: &Cli,
+    effective: &AppConfig,
+    endpoint_env_set: bool,
+    instance_env_set: bool,
+    instance: Option<&crate::instance::InstanceContext>,
+) {
+    let endpoint_source = if instance.is_some() {
+        Some(ConfigValueSource::Instance)
+    } else if cli.endpoint.is_some() {
+        Some(ConfigValueSource::CommandLine)
+    } else {
+        endpoint_env_set.then_some(ConfigValueSource::Environment)
+    };
+    if let Some(source) = endpoint_source {
+        // An override fills one address and clears the rest, which then fall back to defaults.
+        let credit = |address: &Option<String>| {
+            if address.is_some() {
+                source
+            } else {
+                ConfigValueSource::Default
+            }
+        };
+        provenance.ipc_path = credit(&effective.transport.ipc_path);
+        provenance.pipe_name = credit(&effective.transport.pipe_name);
+        provenance.tcp_address = credit(&effective.transport.tcp_address);
+    }
+
+    if cli.instance.is_some() {
+        provenance.instance = ConfigValueSource::CommandLine;
+    } else if instance_env_set {
+        provenance.instance = ConfigValueSource::Environment;
+    }
+
+    if let Some(instance) = instance {
+        provenance.user_dir = ConfigValueSource::Instance;
+        if instance.isolated {
+            provenance.mods_dir = ConfigValueSource::Instance;
+        }
+    }
 }
 
 pub fn run_cli(mut cli: Cli) -> Result<RenderedCommand, AppError> {

@@ -2,6 +2,14 @@ pub(crate) fn execute_game_deploy_json(
     args: DeployArgs,
     context: AppContext<'_>,
 ) -> Result<Value, AppError> {
+    if args.restart {
+        guard_desktop_window(
+            context.config,
+            "game deploy",
+            &args.launch_args,
+            args.allow_window,
+        )?;
+    }
     prepare_instance_for_command(context, "game deploy", InstanceSettingsPolicy::SeedFromHost)?;
     // Read before the context is re-scoped for the RPC timeout: scoped contexts
     // intentionally drop the instance identity.
@@ -66,6 +74,7 @@ pub(crate) fn execute_game_deploy_json(
                 quiescent_stable_samples: args.quiescent_stable_samples,
                 require_quiescent: false,
                 launch_args: args.launch_args.clone(),
+                allow_window: args.allow_window,
             },
             context,
         )?)
@@ -1089,7 +1098,7 @@ fn agent_host_launch_enabled() -> bool {
         .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
 }
 
-fn resolve_runtime_path(raw: &str) -> PathBuf {
+pub(crate) fn resolve_runtime_path(raw: &str) -> PathBuf {
     let path = PathBuf::from(raw);
     if path.is_absolute() {
         path

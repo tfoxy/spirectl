@@ -185,6 +185,24 @@ fn execute_profile_preflight(
         return Ok(None);
     }
 
+    // A launch the window guard would refuse is refused before anything is installed for it.
+    let restarting_deploy = profile
+        .preflight
+        .deploy
+        .as_ref()
+        .is_some_and(|deploy| deploy.restart);
+    let installs_first = profile.preflight.deploy_bridge || profile.preflight.deploy.is_some();
+    if restarting_deploy || (profile.preflight.launch && installs_first) {
+        preflight_workflow_launch_window(context.config, restarting_deploy).map_err(|error| {
+            let command = if restarting_deploy {
+                "game deploy"
+            } else {
+                "game launch"
+            };
+            profile_preflight_error(profile_name, command, error_payload(&error))
+        })?;
+    }
+
     let mut steps = Map::new();
     if profile.preflight.deploy_bridge {
         let result = execute_game_install_bridge_json(
@@ -222,6 +240,7 @@ fn execute_profile_preflight(
                 quiescent_stable_samples: 3,
                 require_quiescent: false,
                 launch_args: Vec::new(),
+                allow_window: false,
             },
             context,
         )
@@ -244,6 +263,7 @@ fn execute_profile_preflight(
                 quiescent_stable_samples: 3,
                 require_quiescent: false,
                 launch_args: Vec::new(),
+                allow_window: false,
             },
             context,
         )

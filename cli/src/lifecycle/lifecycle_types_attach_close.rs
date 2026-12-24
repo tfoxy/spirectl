@@ -488,6 +488,8 @@ pub(crate) fn execute_game_restart_stop_json(
     context: AppContext<'_>,
     command_name: &str,
 ) -> Result<Value, AppError> {
+    // The caller launches next; do not stop a game whose relaunch would be refused.
+    guard_desktop_window(context.config, command_name, &[], false)?;
     let layout = resolve_live_bridge_layout(context.config, command_name)?;
     cache_lifecycle_paths(context, &layout, false);
 

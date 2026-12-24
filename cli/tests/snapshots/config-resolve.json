@@ -1,0 +1,42 @@
+{
+  "allowWindow": true,
+  "artifactsDir": "<root>/.sts2/artifacts",
+  "assembliesDir": "<root>/game/data_sts2_linux_x86_64",
+  "configDir": "<root>",
+  "configDirSource": "discovered",
+  "configFiles": [
+    "<root>/sts2.config.yaml",
+    "<root>/sts2.local.yaml"
+  ],
+  "endpoint": "<root>/.sts2/ipc/spirectl-bridge.sock",
+  "errors": [],
+  "gamePath": "<root>/game",
+  "instance": null,
+  "instancesDir": "<root>/.sts2/instances",
+  "launchArgs": [
+    "--windowed"
+  ],
+  "launchWrapper": [
+    "gamescope",
+    "--backend",
+    "headless",
+    "--"
+  ],
+  "modsDir": "<root>/game/mods",
+  "resourcesDir": "<root>/game",
+  "sources": {
+    "allowWindow": "local-config",
+    "artifactsDir": "default",
+    "assembliesDir": "derived",
+    "endpoint": "default",
+    "gamePath": "checked-in-config",
+    "instance": "default",
+    "instancesDir": "default",
+    "launchArgs": "local-config",
+    "launchWrapper": "checked-in-config",
+    "modsDir": "derived",
+    "resourcesDir": "derived",
+    "userDir": "checked-in-config"
+  },
+  "userDir": "<root>/profile"
+}

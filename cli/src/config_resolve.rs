@@ -1,6 +1,9 @@
 use super::*;
 use std::path::Component;
 
+use crate::lifecycle::resolve_runtime_path;
+use crate::live_bridge::{LiveBridgeOverrides, resolve_endpoint};
+
 /// The keys `config resolve` reports, in output order.
 pub(crate) const CONFIG_RESOLVE_KEYS: &[&str] = &[
     "gamePath",
@@ -9,14 +12,23 @@ pub(crate) const CONFIG_RESOLVE_KEYS: &[&str] = &[
     "modsDir",
     "instancesDir",
     "artifactsDir",
+    "userDir",
+    "endpoint",
+    "instance",
+    "launchWrapper",
+    "launchArgs",
+    "allowWindow",
 ];
 
 /// `sts2 --json config resolve [key...]`
 ///
 /// Prints the install paths the CLI itself would use, already absolute, so a downstream script
 /// never has to re-parse `sts2.local.yaml` to learn where the game, its assemblies, its resources
-/// or its mods directory live. Every value goes through the same `install_paths` resolvers the
-/// real commands use, so the answer cannot drift from what the CLI actually does.
+/// or its mods directory live. It also prints where a launch would run: user dir, bridge endpoint,
+/// instance, wrapper, arguments and the window override. Every value goes through the same
+/// resolvers the real commands use, so the answer cannot drift from what the CLI actually does.
+///
+/// It only reads. `game.launchEnv` is never printed.
 pub(crate) fn execute_config_resolve_json(
     args: ConfigResolveArgs,
     context: AppContext<'_>,
@@ -109,6 +121,22 @@ pub(crate) fn execute_config_resolve_json(
         .unwrap_or(false);
 
     let provenance = context.config_provenance;
+    let game = &context.config.game;
+    let endpoint = resolve_endpoint(context.config, LiveBridgeOverrides::default());
+    let mut endpoint_source = match context.config.transport.kind {
+        TransportKind::Mock => ConfigValueSource::Default,
+        TransportKind::Ipc if cfg!(windows) => provenance.pipe_name,
+        TransportKind::Ipc => provenance.ipc_path,
+        TransportKind::Tcp => provenance.tcp_address,
+    };
+    // With no path configured, the default socket honors this variable.
+    if endpoint_source == ConfigValueSource::Default
+        && endpoint.socket_path().is_some_and(|path| {
+            std::env::var("SPIRECTL_BRIDGE_SOCKET_PATH").is_ok_and(|env| env == path)
+        })
+    {
+        endpoint_source = ConfigValueSource::Environment;
+    }
     let sources = [
         (
             "gamePath",
@@ -140,9 +168,15 @@ pub(crate) fn execute_config_resolve_json(
         ),
         ("instancesDir", provenance.instances_dir.name()),
         ("artifactsDir", provenance.artifacts_dir.name()),
+        ("userDir", provenance.user_dir.name()),
+        ("endpoint", endpoint_source.name()),
+        ("instance", provenance.instance.name()),
+        ("launchWrapper", provenance.launch_wrapper.name()),
+        ("launchArgs", provenance.launch_args.name()),
+        ("allowWindow", provenance.allow_window.name()),
     ];
 
-    let values = [
+    let paths = [
         ("gamePath", game_path),
         ("assembliesDir", assemblies_dir),
         ("resourcesDir", resources_dir),
@@ -155,7 +189,27 @@ pub(crate) fn execute_config_resolve_json(
             "artifactsDir",
             Some(absolute_working_dir_path(&context.config.artifacts.dir)),
         ),
+        (
+            "userDir",
+            game.user_dir.as_deref().map(resolve_runtime_path),
+        ),
     ];
+    let values = paths
+        .map(|(key, path)| {
+            let value = path.map_or(Value::Null, |path| json!(tidy(path).display().to_string()));
+            (key, value)
+        })
+        .into_iter()
+        .chain([
+            ("endpoint", json!(endpoint.display())),
+            (
+                "instance",
+                json!(context.instance.map(|instance| instance.name.as_str())),
+            ),
+            ("launchWrapper", json!(game.launch_wrapper)),
+            ("launchArgs", json!(game.launch_args)),
+            ("allowWindow", json!(game.allow_window)),
+        ]);
 
     let mut payload = serde_json::Map::new();
     let mut source_payload = serde_json::Map::new();
@@ -163,10 +217,7 @@ pub(crate) fn execute_config_resolve_json(
         if !requested.contains(&key) {
             continue;
         }
-        payload.insert(
-            key.to_string(),
-            value.map_or(Value::Null, |path| json!(tidy(path).display().to_string())),
-        );
+        payload.insert(key.to_string(), value);
         let source = sources
             .iter()
             .find_map(|(candidate, source)| (*candidate == key).then_some(*source))
@@ -236,6 +287,10 @@ fn config_dir_display(context: AppContext<'_>) -> String {
 
 /// The config files that actually contributed, newest layer last.
 fn config_files(context: AppContext<'_>) -> Vec<String> {
+    if let Some(file) = &context.config_provenance.explicit_config_file {
+        return vec![tidy(file.clone()).display().to_string()];
+    }
+
     let dir = &context.config_origin.config_dir;
     [
         dir.join(CHECKED_IN_CONFIG_FILE_NAME),

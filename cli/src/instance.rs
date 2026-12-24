@@ -135,6 +135,7 @@ impl InstanceContext {
         }
 
         config.game.user_dir = Some(self.user_dir.display().to_string());
+        config.game.active_instance = true;
 
         if self.isolated {
             config.game.mods_dir = Some(self.mods_dir.display().to_string());

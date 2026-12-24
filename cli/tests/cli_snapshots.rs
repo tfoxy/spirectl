@@ -4,6 +4,9 @@ include!("cli_snapshots/support.rs");
 mod action_contract_snapshots;
 #[path = "cli_snapshots/command_snapshots.rs"]
 mod command_snapshots;
+#[cfg(target_os = "linux")]
+#[path = "cli_snapshots/config_resolve_snapshots.rs"]
+mod config_resolve_snapshots;
 #[path = "cli_snapshots/inspect_snapshots.rs"]
 mod inspect_snapshots;
 #[path = "cli_snapshots/lifecycle_dev_snapshots.rs"]

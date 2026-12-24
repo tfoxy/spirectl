@@ -422,7 +422,10 @@ pub fn resolve_layout(
     })
 }
 
-fn resolve_endpoint(config: &AppConfig, overrides: LiveBridgeOverrides<'_>) -> LiveBridgeEndpoint {
+pub(crate) fn resolve_endpoint(
+    config: &AppConfig,
+    overrides: LiveBridgeOverrides<'_>,
+) -> LiveBridgeEndpoint {
     match config.transport.kind {
         crate::TransportKind::Mock => LiveBridgeEndpoint::UnixSocket(bridge::default_ipc_path()),
         crate::TransportKind::Ipc => {

@@ -1249,6 +1249,215 @@ fn config_resolve_honours_explicit_config_overrides() {
 }
 
 #[test]
+fn config_resolve_lists_the_explicit_config_file_alone() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let elsewhere = tempfile::tempdir().expect("temp dir");
+    let explicit = elsewhere.path().join("seat.yaml");
+    fs::write(&explicit, "game:\n  allowWindow: true\n").expect("write explicit config");
+    // `--config` replaces the default stack, so this file is not loaded.
+    fs::write(
+        dir.path().join("sts2.local.yaml"),
+        "game:\n  userDir: ./profile\n",
+    )
+    .expect("write local config");
+
+    let payload = run_json_in_dir(
+        dir.path(),
+        &[
+            "--json",
+            "--config",
+            explicit.to_str().expect("utf8 path"),
+            "config",
+            "resolve",
+            "allowWindow",
+            "userDir",
+        ],
+    );
+
+    assert_eq!(
+        payload["configFiles"],
+        serde_json::json!([explicit.to_string_lossy()])
+    );
+    assert_eq!(payload["allowWindow"], true);
+    assert_eq!(payload["sources"]["allowWindow"], "explicit-config");
+    assert_eq!(payload["userDir"], Value::Null);
+    assert_eq!(payload["sources"]["userDir"], "default");
+}
+
+/// The bridge address a config with both keys resolves to on this platform.
+fn platform_address(socket: &str, pipe: &str) -> String {
+    if cfg!(windows) { pipe } else { socket }.to_string()
+}
+
+#[test]
+fn config_resolve_credits_flags_and_the_environment() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    fs::write(
+        dir.path().join("sts2.config.yaml"),
+        "transport:\n  kind: ipc\n  ipcPath: /tmp/configured.sock\n  pipeName: configured-pipe\n",
+    )
+    .expect("write baseline config");
+    let resolve = |flags: &[&str], envs: &[(&str, &str)]| {
+        let args = [
+            &["--json"],
+            flags,
+            &["config", "resolve", "endpoint", "instance"],
+        ]
+        .concat();
+        let payload = run_json_in_dir_with_env(dir.path(), &args, envs);
+        ["endpoint", "instance"].map(|key| {
+            (
+                payload[key].clone(),
+                payload["sources"][key]
+                    .as_str()
+                    .expect("source")
+                    .to_string(),
+            )
+        })
+    };
+
+    let [endpoint, instance] = resolve(&[], &[]);
+    assert_eq!(
+        endpoint,
+        (
+            platform_address("/tmp/configured.sock", "configured-pipe").into(),
+            "checked-in-config".into()
+        )
+    );
+    assert_eq!(instance, (Value::Null, "default".into()));
+
+    let [endpoint, _] = resolve(&["--endpoint", "tcp:127.0.0.1:51173"], &[]);
+    assert_eq!(endpoint, ("127.0.0.1:51173".into(), "command-line".into()));
+
+    let [endpoint, _] = resolve(&[], &[("SPIRECTL_ENDPOINT", "tcp:127.0.0.1:51174")]);
+    assert_eq!(endpoint, ("127.0.0.1:51174".into(), "environment".into()));
+
+    let [endpoint, instance] = resolve(&[], &[("SPIRECTL_INSTANCE", "seat")]);
+    assert_eq!(instance, ("seat".into(), "environment".into()));
+    assert_eq!(endpoint.1, "instance");
+
+    // The flag supplied the name, even though the variable says the same.
+    let [_, instance] = resolve(&["--instance", "seat"], &[("SPIRECTL_INSTANCE", "seat")]);
+    assert_eq!(instance, ("seat".into(), "command-line".into()));
+}
+
+#[test]
+fn config_resolve_credits_a_pipe_override_only_for_the_address_it_sets() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    fs::write(
+        dir.path().join("sts2.config.yaml"),
+        "transport:\n  kind: ipc\n",
+    )
+    .expect("write baseline config");
+
+    let payload = run_json_in_dir_with_env(
+        dir.path(),
+        &[
+            "--json",
+            "--endpoint",
+            "pipe:other",
+            "config",
+            "resolve",
+            "endpoint",
+        ],
+        &[("SPIRECTL_BRIDGE_SOCKET_PATH", "/test/input.sock")],
+    );
+
+    // On Unix the override leaves the socket to the variable that still supplies it.
+    assert_eq!(
+        payload["endpoint"],
+        platform_address("/test/input.sock", "other")
+    );
+    let source = if cfg!(windows) {
+        "command-line"
+    } else {
+        "environment"
+    };
+    assert_eq!(payload["sources"]["endpoint"], source);
+}
+
+#[test]
+fn config_resolve_credits_a_configured_default_instance_and_socket_variable() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    fs::write(
+        dir.path().join("sts2.config.yaml"),
+        "transport:\n  kind: ipc\n",
+    )
+    .expect("write baseline config");
+
+    let payload = run_json_in_dir_with_env(
+        dir.path(),
+        &["--json", "config", "resolve", "endpoint"],
+        &[("SPIRECTL_BRIDGE_SOCKET_PATH", "/tmp/from-env.sock")],
+    );
+    // Windows takes a named pipe and never reads the socket variable.
+    let default_pipe = sts2::bridge::default_pipe_name();
+    assert_eq!(
+        payload["endpoint"],
+        platform_address("/tmp/from-env.sock", &default_pipe)
+    );
+    let source = if cfg!(windows) {
+        "default"
+    } else {
+        "environment"
+    };
+    assert_eq!(payload["sources"]["endpoint"], source);
+
+    fs::write(
+        dir.path().join("sts2.local.yaml"),
+        "instances:\n  default: seat\n",
+    )
+    .expect("write local config");
+    let payload = run_json_in_dir(dir.path(), &["--json", "config", "resolve", "instance"]);
+    assert_eq!(payload["instance"], "seat");
+    assert_eq!(payload["sources"]["instance"], "local-config");
+}
+
+#[test]
+fn config_resolve_credits_nothing_that_the_local_file_clears() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    fs::write(
+        dir.path().join("sts2.config.yaml"),
+        "game:\n  userDir: ./profile\ninstances:\n  default: seat\ntransport:\n  kind: ipc\n  ipcPath: /tmp/configured.sock\n  pipeName: configured-pipe\n",
+    )
+    .expect("write baseline config");
+    fs::write(
+        dir.path().join("sts2.local.yaml"),
+        "game:\n  userDir: null\ninstances:\n  default: null\ntransport:\n  ipcPath: null\n  pipeName: null\n",
+    )
+    .expect("write local config");
+
+    let payload = run_json_in_dir_with_env(
+        dir.path(),
+        &[
+            "--json", "config", "resolve", "userDir", "endpoint", "instance",
+        ],
+        &[("SPIRECTL_BRIDGE_SOCKET_PATH", "/tmp/from-env.sock")],
+    );
+
+    assert_eq!(payload["userDir"], Value::Null);
+    assert_eq!(payload["instance"], Value::Null);
+    let default_pipe = sts2::bridge::default_pipe_name();
+    assert_eq!(
+        payload["endpoint"],
+        platform_address("/tmp/from-env.sock", &default_pipe)
+    );
+    let endpoint_source = if cfg!(windows) {
+        "default"
+    } else {
+        "environment"
+    };
+    assert_eq!(
+        payload["sources"],
+        serde_json::json!({
+            "userDir": "default",
+            "instance": "default",
+            "endpoint": endpoint_source,
+        })
+    );
+}
+
+#[test]
 fn config_resolve_limits_output_to_requested_keys() {
     let dir = tempfile::tempdir().expect("temp dir");
     fs::write(

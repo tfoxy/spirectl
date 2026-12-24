@@ -476,6 +476,7 @@ fn parse_game_deploy_step(
         quiescent_stable_samples: raw.quiescent_stable_samples.unwrap_or(3),
         require_quiescent: raw.require_quiescent,
         launch_args: raw.launch_args.clone(),
+        allow_window: false,
     };
     Ok(ScenarioStep {
         requested_id,

@@ -139,6 +139,7 @@ pub(crate) fn execute_visual_preflight_json(
                 quiescent_stable_samples: 3,
                 require_quiescent: false,
                 launch_args: vec![],
+                allow_window: false,
             },
             context,
         )?);

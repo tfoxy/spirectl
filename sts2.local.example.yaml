@@ -32,6 +32,11 @@ game:
   # bridge RPCs and queues actions until the window is visible again). Nothing is
   # persisted. Leave false for normal play.
   # disableBackgroundThrottle: false
+  # A named instance (--instance) is refused rather than opening a window on the
+  # Linux desktop: give it a headless compositor in launchWrapper (for example
+  # [gamescope, --backend, headless, --]) or --headless in launchArgs. Set this
+  # to allow the window (per launch: --allow-window).
+  # allowWindow: false
   # Leave enabled unset to launch without changing saved mod settings.
   # Use [] to pass STS2's native "nomods" launch arg.
   modLoadout:

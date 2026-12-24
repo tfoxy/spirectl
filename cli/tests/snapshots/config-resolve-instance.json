@@ -1,0 +1,42 @@
+{
+  "allowWindow": true,
+  "artifactsDir": "<root>/.sts2/artifacts",
+  "assembliesDir": "<root>/game/data_sts2_linux_x86_64",
+  "configDir": "<root>",
+  "configDirSource": "discovered",
+  "configFiles": [
+    "<root>/sts2.config.yaml",
+    "<root>/sts2.local.yaml"
+  ],
+  "endpoint": "<root>/.sts2/ipc/snap.sock",
+  "errors": [],
+  "gamePath": "<root>/game",
+  "instance": "snap",
+  "instancesDir": "<root>/.sts2/instances",
+  "launchArgs": [
+    "--windowed"
+  ],
+  "launchWrapper": [
+    "gamescope",
+    "--backend",
+    "headless",
+    "--"
+  ],
+  "modsDir": "<root>/.sts2/instances/snap/game/mods",
+  "resourcesDir": "<root>/game",
+  "sources": {
+    "allowWindow": "local-config",
+    "artifactsDir": "default",
+    "assembliesDir": "derived",
+    "endpoint": "instance",
+    "gamePath": "checked-in-config",
+    "instance": "command-line",
+    "instancesDir": "default",
+    "launchArgs": "local-config",
+    "launchWrapper": "checked-in-config",
+    "modsDir": "instance",
+    "resourcesDir": "derived",
+    "userDir": "instance"
+  },
+  "userDir": "<root>/.sts2/instances/snap/user"
+}

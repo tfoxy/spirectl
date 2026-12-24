@@ -1037,7 +1037,7 @@ pub(crate) const COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         name: "config resolve",
-        summary: "Resolve config into absolute install paths (gamePath, assembliesDir, resourcesDir, modsDir, instancesDir, artifactsDir) with the source of each value, so scripts never re-parse sts2.local.yaml.",
+        summary: "Resolve config into absolute install paths (gamePath, assembliesDir, resourcesDir, modsDir, instancesDir, artifactsDir) and the launch target (userDir, endpoint, instance, launchWrapper, launchArgs, allowWindow) with the source of each value, so scripts never re-parse sts2.local.yaml.",
         status: "implemented",
         read_only: true,
         examples: &[

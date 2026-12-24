@@ -15,3 +15,5 @@ include!("game_lifecycle/game_lifecycle_bridge_health.rs");
 include!("game_lifecycle/game_lifecycle_close_launch.rs");
 include!("game_lifecycle/game_lifecycle_ipc_deploy.rs");
 include!("game_lifecycle/game_lifecycle_deploy_install_repair.rs");
+include!("game_lifecycle/game_lifecycle_window_guard.rs");
+include!("game_lifecycle/game_lifecycle_failed_launch.rs");

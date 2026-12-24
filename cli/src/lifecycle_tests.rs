@@ -697,48 +697,57 @@ fn launch_process_json_reports_running_process() {
 
 #[test]
 fn launch_mod_loadout_plan_distinguishes_absent_empty_and_bridge_allowlists() {
-    let absent = resolve_launch_mod_loadout_plan(&AppConfig::default());
+    let absent = resolve_launch_mod_loadout_plan(&AppConfig::default(), &[]);
     assert!(!absent.configured);
     assert!(!absent.use_nomods_arg);
     assert!(absent.should_attach_bridge);
 
-    let empty = resolve_launch_mod_loadout_plan(&AppConfig {
-        game: crate::GameConfig {
-            mod_loadout: crate::GameModLoadoutConfig {
-                enabled: Some(Vec::new()),
-                ..crate::GameModLoadoutConfig::default()
+    let empty = resolve_launch_mod_loadout_plan(
+        &AppConfig {
+            game: crate::GameConfig {
+                mod_loadout: crate::GameModLoadoutConfig {
+                    enabled: Some(Vec::new()),
+                    ..crate::GameModLoadoutConfig::default()
+                },
+                ..crate::GameConfig::default()
             },
-            ..crate::GameConfig::default()
+            ..AppConfig::default()
         },
-        ..AppConfig::default()
-    });
+        &[],
+    );
     assert!(empty.configured);
     assert!(empty.use_nomods_arg);
     assert!(!empty.should_attach_bridge);
 
-    let allowlist_without_bridge = resolve_launch_mod_loadout_plan(&AppConfig {
-        game: crate::GameConfig {
-            mod_loadout: crate::GameModLoadoutConfig {
-                enabled: Some(vec!["BaseLib".to_string(), " BaseLib ".to_string()]),
-                ..crate::GameModLoadoutConfig::default()
+    let allowlist_without_bridge = resolve_launch_mod_loadout_plan(
+        &AppConfig {
+            game: crate::GameConfig {
+                mod_loadout: crate::GameModLoadoutConfig {
+                    enabled: Some(vec!["BaseLib".to_string(), " BaseLib ".to_string()]),
+                    ..crate::GameModLoadoutConfig::default()
+                },
+                ..crate::GameConfig::default()
             },
-            ..crate::GameConfig::default()
+            ..AppConfig::default()
         },
-        ..AppConfig::default()
-    });
+        &[],
+    );
     assert_eq!(allowlist_without_bridge.requested_enabled_ids, ["BaseLib"]);
     assert!(!allowlist_without_bridge.should_attach_bridge);
 
-    let allowlist_with_bridge = resolve_launch_mod_loadout_plan(&AppConfig {
-        game: crate::GameConfig {
-            mod_loadout: crate::GameModLoadoutConfig {
-                enabled: Some(vec![DEPLOYED_MOD_DIR_NAME.to_string()]),
-                ..crate::GameModLoadoutConfig::default()
+    let allowlist_with_bridge = resolve_launch_mod_loadout_plan(
+        &AppConfig {
+            game: crate::GameConfig {
+                mod_loadout: crate::GameModLoadoutConfig {
+                    enabled: Some(vec![DEPLOYED_MOD_DIR_NAME.to_string()]),
+                    ..crate::GameModLoadoutConfig::default()
+                },
+                ..crate::GameConfig::default()
             },
-            ..crate::GameConfig::default()
+            ..AppConfig::default()
         },
-        ..AppConfig::default()
-    });
+        &[],
+    );
     assert!(allowlist_with_bridge.should_attach_bridge);
 }
 
@@ -853,7 +862,7 @@ fn workshop_allowlist_disables_excluded_mods_and_restores_original_bytes() {
     write_workshop_test_manifest(root.path(), "100/Excluded/Excluded.json", "Excluded");
     write_workshop_test_manifest(root.path(), "200/mod_manifest.json", "OtherMod");
     let original = fs::read(&settings_path).unwrap();
-    let plan = resolve_launch_mod_loadout_plan(&config);
+    let plan = resolve_launch_mod_loadout_plan(&config, &[]);
     let mut prepared = prepare_launch_mod_loadout(&config, &layout, &plan, "test", false).unwrap();
     let settings = read_settings_save_json(&settings_path, "test").unwrap();
     assert_eq!(
@@ -900,7 +909,7 @@ fn launch_allowlist_after_install_updates_and_restores_all_auto_profiles() {
             update_bridge_mod_load_order(&config, "test", &layout, None, false, false).unwrap();
         assert_eq!(installed["settingsFiles"].as_array().unwrap().len(), 2);
         let originals = [&default, &steam].map(|path| fs::read(path).unwrap());
-        let plan = resolve_launch_mod_loadout_plan(&config);
+        let plan = resolve_launch_mod_loadout_plan(&config, &[]);
         let mut prepared = prepare_launch_mod_loadout(&config, &layout, &plan, "test", false)
             .expect("auto allowlist accepts both Steam and default profiles");
         let report = launch_mod_loadout_json(&plan, prepared.as_ref(), Value::Null, None);
@@ -962,7 +971,7 @@ fn launch_allowlist_post_exit_restores_every_profile() {
     config.game.user_dir = Some(user_dir.display().to_string());
     config.game.mod_loadout.settings_file = "auto".to_string();
     let originals = paths.each_ref().map(|path| fs::read(path).unwrap());
-    let plan = resolve_launch_mod_loadout_plan(&config);
+    let plan = resolve_launch_mod_loadout_plan(&config, &[]);
     let mut prepared = prepare_launch_mod_loadout(&config, &layout, &plan, "test", false).unwrap();
     restore_prepared_mod_loadout(&mut prepared, "test");
     // Simulate the game saving its in-memory settings during shutdown.
@@ -993,6 +1002,333 @@ fn launch_allowlist_post_exit_restores_every_profile() {
     }
 }
 
+/// An allowlist launch in a disposable user dir holding only `default/1`.
+struct ClientProfileRig {
+    _root: tempfile::TempDir,
+    config: AppConfig,
+    layout: ResolvedLiveBridgeLayout,
+    data: PathBuf,
+}
+
+impl ClientProfileRig {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let (mut config, layout, _) = workshop_loadout_test_install(root.path());
+        write_workshop_test_manifest(root.path(), "100/Excluded.json", "Excluded");
+        let user_dir = root.path().join("user");
+        config.game.user_dir = Some(user_dir.display().to_string());
+        config.game.mod_loadout.settings_file = "auto".to_string();
+        let rig = Self {
+            _root: root,
+            config,
+            layout,
+            data: user_dir.join("SlayTheSpire2"),
+        };
+        write_settings_save(
+            &rig.profile(1),
+            &[("spirectlbridge", true, "mods_directory")],
+        );
+        rig
+    }
+
+    fn profile(&self, client: u64) -> PathBuf {
+        self.data.join(format!("default/{client}/settings.save"))
+    }
+
+    fn prepare(
+        &self,
+        launch_args: &[&str],
+    ) -> (
+        LaunchModLoadoutPlan,
+        Result<Option<PreparedModLoadout>, AppError>,
+    ) {
+        let launch_args = launch_args
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect::<Vec<_>>();
+        let plan = resolve_launch_mod_loadout_plan(&self.config, &launch_args);
+        let prepared = prepare_launch_mod_loadout(&self.config, &self.layout, &plan, "test", false);
+        (plan, prepared)
+    }
+}
+
+fn enabled_mods(path: &Path) -> Vec<(String, bool)> {
+    let mut settings = read_settings_save_json(path, "test").unwrap();
+    read_mod_entries_from_settings(&mut settings, "test", path)
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.id, entry.enabled))
+        .collect()
+}
+
+#[test]
+fn launch_client_id_reads_both_forms_and_ignores_non_numbers() {
+    for (args, expected) in [
+        (&["-clientId", "1001"][..], Some(1001)),
+        (&["-clientId=2"], Some(2)),
+        (&["-clientId", "2", "-clientId=3"], Some(3)),
+        (&["-clientId", "2", "-clientId=abc"], Some(2)),
+        (&["-clientId", "abc"], None),
+        (&["-clientId"], None),
+        (&["-clientIdentity=4"], None),
+        (&[], None),
+    ] {
+        let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        assert_eq!(launch_client_id(&args), expected, "{args:?}");
+    }
+
+    let mut config = AppConfig::default();
+    config.game.launch_args = vec!["-clientId".to_string()];
+    let plan = resolve_launch_mod_loadout_plan(&config, &["7".to_string()]);
+    assert_eq!(plan.client_id, Some(7));
+}
+
+#[test]
+fn launch_client_profile_is_created_from_the_default_profile_and_removed_again() {
+    let rig = ClientProfileRig::new();
+    // Sorts after `default/1` and carries a setting that must not be the one copied.
+    write_settings_save(
+        &rig.data.join("steam/9/settings.save"),
+        &[("spirectlbridge", false, "mods_directory")],
+    );
+    let mut template = read_settings_save_json(&rig.profile(1), "test").unwrap();
+    template["language"] = json!("from-default-1");
+    fs::write(rig.profile(1), template.to_string()).unwrap();
+
+    let (plan, prepared) = rig.prepare(&["-clientId", "1001"]);
+    let mut prepared = prepared.unwrap();
+    let client = rig.profile(1001);
+    assert_eq!(enabled_mods(&client), enabled_mods(&rig.profile(1)));
+    assert!(enabled_mods(&client).contains(&("Excluded".to_string(), false)));
+    assert_eq!(
+        read_settings_save_json(&client, "test").unwrap()["language"],
+        "from-default-1"
+    );
+
+    let restore = restore_prepared_mod_loadout(&mut prepared, "test");
+    assert!(!client.exists());
+    let report = launch_mod_loadout_json(&plan, prepared.as_ref(), restore, None);
+    assert_eq!(report["clientProfile"]["clientId"], 1001);
+    assert_eq!(report["clientProfile"]["covered"], true);
+    let file = &report["settingsFiles"][2];
+    assert_eq!(file["path"], client.display().to_string());
+    assert_eq!(file["created"], true);
+    assert_eq!(file["backupPath"], Value::Null);
+    assert_eq!(file["restore"]["status"], "removed");
+}
+
+#[test]
+fn launch_persistent_loadout_keeps_a_created_client_profile() {
+    let mut rig = ClientProfileRig::new();
+    rig.config.game.mod_loadout.temporary = false;
+    let (_, prepared) = rig.prepare(&["-clientId=2"]);
+    let mut prepared = prepared.unwrap();
+    restore_prepared_mod_loadout(&mut prepared, "test");
+    let scheduled = schedule_prepared_mod_loadout_post_exit_restore(&mut prepared, 0, "test");
+    assert_eq!(scheduled["status"], "not_requested");
+    assert!(rig.profile(2).is_file());
+}
+
+#[test]
+fn launch_existing_client_profile_gets_the_loadout_and_its_bytes_back() {
+    // With a mod list, and as a client that started without the file saves it.
+    for contents in [
+        r#"{"language":"kept","mod_settings":{"mod_list":[{"id":"Excluded","is_enabled":true,"source":"steam_workshop"}]}}"#,
+        r#"{"language":"kept","mod_settings":null}"#,
+    ] {
+        let rig = ClientProfileRig::new();
+        let client = rig.profile(2);
+        fs::create_dir_all(client.parent().unwrap()).unwrap();
+        fs::write(&client, contents).unwrap();
+
+        let (plan, prepared) = rig.prepare(&["-clientId", "2"]);
+        let mut prepared = prepared.unwrap();
+        let mods = enabled_mods(&client);
+        assert!(
+            mods.contains(&("spirectlbridge".to_string(), true)),
+            "{mods:?}"
+        );
+        assert!(mods.contains(&("Excluded".to_string(), false)), "{mods:?}");
+        assert_eq!(
+            read_settings_save_json(&client, "test").unwrap()["language"],
+            "kept"
+        );
+
+        restore_prepared_mod_loadout(&mut prepared, "test");
+        assert_eq!(fs::read_to_string(&client).unwrap(), contents);
+        let report = launch_mod_loadout_json(&plan, prepared.as_ref(), Value::Null, None);
+        assert_eq!(report["clientProfile"]["covered"], true);
+        assert!(
+            report["settingsFiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|file| file["created"] == false)
+        );
+    }
+}
+
+#[test]
+fn launch_explicit_settings_file_leaves_the_client_profile_alone() {
+    let mut rig = ClientProfileRig::new();
+    rig.config.game.mod_loadout.settings_file = rig.profile(1).display().to_string();
+
+    let (plan, prepared) = rig.prepare(&["-clientId", "2"]);
+    let prepared = prepared.unwrap();
+    assert!(!rig.profile(2).exists());
+    let report = launch_mod_loadout_json(&plan, prepared.as_ref(), Value::Null, None);
+    assert_eq!(report["settingsFiles"].as_array().unwrap().len(), 1);
+    assert_eq!(report["clientProfile"]["covered"], false);
+    assert_eq!(report["clientProfile"]["reason"], "explicit_settings_file");
+
+    // Naming the client's own file covers it.
+    let (plan, prepared) = rig.prepare(&["-clientId", "1"]);
+    let report = launch_mod_loadout_json(&plan, prepared.unwrap().as_ref(), Value::Null, None);
+    assert_eq!(report["clientProfile"]["covered"], true);
+    assert_eq!(report["clientProfile"]["reason"], Value::Null);
+}
+
+#[test]
+fn launch_without_client_id_adds_no_profile() {
+    let rig = ClientProfileRig::new();
+    let (plan, prepared) = rig.prepare(&["-clientId", "host"]);
+    let prepared = prepared.unwrap();
+    assert_eq!(fs::read_dir(rig.data.join("default")).unwrap().count(), 1);
+    let report = launch_mod_loadout_json(&plan, prepared.as_ref(), Value::Null, None);
+    assert_eq!(report["settingsFiles"].as_array().unwrap().len(), 1);
+    assert_eq!(report.get("clientProfile"), None);
+}
+
+#[test]
+fn launch_client_profile_preparation_failure_rolls_every_profile_back() {
+    let rig = ClientProfileRig::new();
+    let client = rig.profile(2);
+    // A directory where the temporary file goes makes the client profile's write fail.
+    fs::create_dir_all(client.with_file_name(format!("settings.save.tmp-{}", std::process::id())))
+        .unwrap();
+    let original = fs::read(rig.profile(1)).unwrap();
+
+    let (_, prepared) = rig.prepare(&["-clientId", "2"]);
+    let error = prepared.unwrap_err();
+    assert!(!client.exists());
+    assert_eq!(fs::read(rig.profile(1)).unwrap(), original);
+    let restores = &error.payload["modLoadoutRestore"]["settingsFiles"];
+    assert_eq!(restores[0]["status"], "restored");
+    assert_eq!(restores[1]["status"], "removed");
+}
+
+/// Schedules the exit helpers for a stand-in game, writes `path` as the game would while shutting
+/// down, then ends it and waits for the helpers.
+#[cfg(target_os = "linux")]
+fn rewrite_at_shutdown(prepared: &mut Option<PreparedModLoadout>, path: &Path) -> Value {
+    unsafe extern "C" {
+        fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    }
+    let mut game = Command::new("sleep").arg("30").spawn().unwrap();
+    let scheduled = schedule_prepared_mod_loadout_post_exit_restore(prepared, game.id(), "test");
+    fs::write(path, "shutdown settings").unwrap();
+    // One file is reported bare, several under `settingsFiles`.
+    let files = scheduled["settingsFiles"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| vec![scheduled.clone()]);
+    let watchers = files
+        .iter()
+        .filter(|file| file["status"] == "scheduled")
+        .map(|file| file["watcherPid"].as_u64().unwrap() as i32)
+        .collect::<Vec<_>>();
+    assert!(!watchers.is_empty(), "{scheduled}");
+    assert_eq!(fs::read_to_string(path).unwrap(), "shutdown settings");
+
+    game.kill().unwrap();
+    game.wait().unwrap();
+    for watcher in watchers {
+        let mut status = 0;
+        assert_eq!(unsafe { waitpid(watcher, &mut status, 0) }, watcher);
+        assert_eq!(status, 0);
+    }
+    files
+        .into_iter()
+        .find(|file| file["settingsFile"] == path.display().to_string())
+        .expect("a report for the rewritten file")
+}
+
+/// A client profile that already matches the allowlist is still put back: the game writes it.
+#[cfg(target_os = "linux")]
+#[test]
+fn launch_matching_client_profile_is_put_back_after_attach_and_after_exit() {
+    // Client 1 reads the profile the loadout copies; client 2 has its own.
+    for client in [1, 2] {
+        let mut rig = ClientProfileRig::new();
+        let id = client.to_string();
+        rig.config.game.mod_loadout.temporary = false;
+        rig.prepare(&["-clientId", &id]).1.unwrap();
+        rig.config.game.mod_loadout.temporary = true;
+        // The same settings in bytes of their own.
+        let path = rig.profile(client);
+        let settings = read_settings_save_json(&path, "test").unwrap();
+        let original = serde_json::to_vec(&settings).unwrap();
+        fs::write(&path, &original).unwrap();
+
+        let (plan, prepared) = rig.prepare(&["-clientId", &id]);
+        let mut prepared = prepared.unwrap();
+        fs::write(&path, "startup settings").unwrap();
+        let restore = restore_prepared_mod_loadout(&mut prepared, "test");
+        assert_eq!(fs::read(&path).unwrap(), original, "client {client}");
+
+        let post_exit = rewrite_at_shutdown(&mut prepared, &path);
+        assert_eq!(fs::read(&path).unwrap(), original, "client {client}");
+        // Restored by the watcher that waits on the exit, not by the polling helper.
+        assert_eq!(post_exit["action"], "restore", "{post_exit}");
+
+        let report = launch_mod_loadout_json(&plan, prepared.as_ref(), restore, None);
+        assert_eq!(report["changed"], false);
+        for file in report["settingsFiles"].as_array().unwrap() {
+            assert_eq!(file["changed"], false, "{file}");
+            let is_client = file["path"] == path.display().to_string();
+            assert_eq!(file["backupPath"].is_string(), is_client, "{file}");
+        }
+    }
+}
+
+/// Discovery skips a profile saved without a mod list, so only the client profile pass covers it.
+#[cfg(target_os = "linux")]
+#[test]
+fn launch_client_profile_without_a_mod_list_is_restored_on_the_exit_event() {
+    let rig = ClientProfileRig::new();
+    let client = rig.profile(2);
+    fs::create_dir_all(client.parent().unwrap()).unwrap();
+    let original = r#"{"language":"kept","mod_settings":null}"#;
+    fs::write(&client, original).unwrap();
+    let (_, prepared) = rig.prepare(&["-clientId", "2"]);
+    let mut prepared = prepared.unwrap();
+    restore_prepared_mod_loadout(&mut prepared, "test");
+
+    let post_exit = rewrite_at_shutdown(&mut prepared, &client);
+    assert_eq!(fs::read_to_string(&client).unwrap(), original);
+    assert_eq!(post_exit["action"], "restore", "{post_exit}");
+}
+
+/// Both exit helpers: the event-driven removal of a created file and the restore of an existing one.
+#[cfg(target_os = "linux")]
+#[test]
+fn launch_client_profile_rewritten_at_shutdown_is_cleaned_up_after_exit() {
+    for existing in [false, true] {
+        let rig = ClientProfileRig::new();
+        let client = rig.profile(2);
+        if existing {
+            write_settings_save(&client, &[("spirectlbridge", true, "mods_directory")]);
+        }
+        let original = fs::read(&client).ok();
+        let (_, prepared) = rig.prepare(&["-clientId", "2"]);
+        let mut prepared = prepared.unwrap();
+        restore_prepared_mod_loadout(&mut prepared, "test");
+
+        rewrite_at_shutdown(&mut prepared, &client);
+        assert_eq!(fs::read(&client).ok(), original, "existing: {existing}");
+    }
+}
+
 #[test]
 fn launch_allowlist_validates_all_profiles_before_writing() {
     let root = tempfile::tempdir().unwrap();
@@ -1006,7 +1342,7 @@ fn launch_allowlist_validates_all_profiles_before_writing() {
     config.game.mod_loadout.settings_file = "auto".to_string();
     config.game.mod_loadout.enabled = Some(vec!["OnlyInDefault".to_string()]);
     let original = fs::read(&first).unwrap();
-    let plan = resolve_launch_mod_loadout_plan(&config);
+    let plan = resolve_launch_mod_loadout_plan(&config, &[]);
     let error = prepare_launch_mod_loadout(&config, &layout, &plan, "test", false).unwrap_err();
     assert_eq!(error.payload["error"]["code"], "unknown_mod_loadout_id");
     assert_eq!(fs::read(&first).unwrap(), original);
@@ -1033,7 +1369,7 @@ fn launch_allowlist_reports_user_dir_seed_copy_and_existing_profile_skip() {
         }
         config.game.user_dir = Some(user_dir.display().to_string());
         config.game.mod_loadout.settings_file = "auto".to_string();
-        let plan = resolve_launch_mod_loadout_plan(&config);
+        let plan = resolve_launch_mod_loadout_plan(&config, &[]);
         let prepared = with_xdg_data_home(&host, || {
             prepare_launch_mod_loadout(&config, &layout, &plan, "test", false)
         })
@@ -1076,7 +1412,7 @@ fn launch_auto_install_preserves_seed_copy_before_allowlist_discovery() {
         }
         config.game.user_dir = Some(user_dir.display().to_string());
         config.game.mod_loadout.settings_file = "auto".to_string();
-        let plan = resolve_launch_mod_loadout_plan(&config);
+        let plan = resolve_launch_mod_loadout_plan(&config, &[]);
         let origin = crate::ConfigOrigin {
             uses_default_stack: true,
             base_dir: root.path().to_path_buf(),
@@ -1180,7 +1516,7 @@ fn launch_auto_install_preserves_seed_copy_before_allowlist_discovery() {
 fn launch_reused_and_compact_reports_preserve_auto_install() {
     let root = tempfile::tempdir().unwrap();
     let (config, layout, _) = workshop_loadout_test_install(root.path());
-    let plan = resolve_launch_mod_loadout_plan(&config);
+    let plan = resolve_launch_mod_loadout_plan(&config, &[]);
     let launch = LaunchCommand {
         game_executable: layout.game_path.join("game"),
         game_args: Vec::new(),
@@ -1305,7 +1641,7 @@ fn workshop_allowlist_keeps_requested_workshop_mod_enabled() {
         .as_mut()
         .unwrap()
         .push("Allowed".to_string());
-    let plan = resolve_launch_mod_loadout_plan(&config);
+    let plan = resolve_launch_mod_loadout_plan(&config, &[]);
     let prepared = prepare_launch_mod_loadout(&config, &layout, &plan, "test", false).unwrap();
     let settings = read_settings_save_json(&settings_path, "test").unwrap();
     assert_eq!(
@@ -1335,7 +1671,7 @@ fn workshop_allowlist_does_not_duplicate_or_replace_listed_mods() {
         ],
     );
     let original = fs::read(&settings_path).unwrap();
-    let plan = resolve_launch_mod_loadout_plan(&config);
+    let plan = resolve_launch_mod_loadout_plan(&config, &[]);
     let prepared = prepare_launch_mod_loadout(&config, &layout, &plan, "test", false).unwrap();
     let report = launch_mod_loadout_json(&plan, prepared.as_ref(), Value::Null, None);
     assert_eq!(report["workshopModsDisabled"], json!([]));
@@ -1349,7 +1685,7 @@ fn workshop_allowlist_missing_workshop_directory_is_a_noop() {
     let root = tempfile::tempdir().unwrap();
     let (config, layout, settings_path) = workshop_loadout_test_install(root.path());
     let original = fs::read(&settings_path).unwrap();
-    let plan = resolve_launch_mod_loadout_plan(&config);
+    let plan = resolve_launch_mod_loadout_plan(&config, &[]);
     let prepared = prepare_launch_mod_loadout(&config, &layout, &plan, "test", false).unwrap();
     let report = launch_mod_loadout_json(&plan, prepared.as_ref(), Value::Null, None);
     assert_eq!(report["workshopModsDisabled"], json!([]));
@@ -3994,4 +4330,179 @@ fn bridge_lane_release_refuses_compiled_metadata_that_disagrees_with_manifest() 
     let message = error.payload["error"]["message"].as_str().unwrap();
     assert!(!message.contains("--no-build"), "{message}");
     assert!(message.contains("released payload"), "{message}");
+}
+
+fn named_instance_config() -> AppConfig {
+    let mut config = AppConfig::default();
+    config.game.active_instance = true;
+    config
+}
+
+fn desktop_env(name: &str) -> Option<std::ffi::OsString> {
+    (name == "DISPLAY").then(|| ":0".into())
+}
+
+fn no_display_env(_: &str) -> Option<std::ffi::OsString> {
+    None
+}
+
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| value.to_string()).collect()
+}
+
+#[test]
+fn window_guard_refuses_only_a_named_instance_that_would_reach_a_display() {
+    let config = named_instance_config();
+    assert!(launch_would_open_window(&config, &[], false, desktop_env));
+    assert!(launch_would_open_window(&config, &[], false, |name| {
+        (name == "WAYLAND_DISPLAY").then(|| "wayland-0".into())
+    }));
+    assert!(!launch_would_open_window(
+        &config,
+        &[],
+        false,
+        no_display_env
+    ));
+    assert!(!launch_would_open_window(&config, &[], false, |_| Some(
+        "".into()
+    )));
+
+    let no_instance = AppConfig::default();
+    assert!(!launch_would_open_window(
+        &no_instance,
+        &[],
+        false,
+        desktop_env
+    ));
+
+    let mut wrapped = named_instance_config();
+    wrapped.game.launch_wrapper = strings(&["gamescope", "--backend", "headless", "--"]);
+    assert!(!launch_would_open_window(&wrapped, &[], false, desktop_env));
+}
+
+#[test]
+fn window_guard_is_overridden_by_the_flag_or_the_config() {
+    let mut config = named_instance_config();
+    assert!(!launch_would_open_window(&config, &[], true, desktop_env));
+    config.game.allow_window = true;
+    assert!(!launch_would_open_window(&config, &[], false, desktop_env));
+}
+
+#[test]
+fn window_guard_reads_the_display_the_child_gets_after_launch_env() {
+    let mut config = named_instance_config();
+    config.game.launch_env.insert("DISPLAY".into(), "".into());
+    assert!(!launch_would_open_window(&config, &[], false, desktop_env));
+    config.game.launch_env.insert("DISPLAY".into(), ":1".into());
+    assert!(launch_would_open_window(
+        &config,
+        &[],
+        false,
+        no_display_env
+    ));
+}
+
+#[test]
+fn window_guard_resolves_the_display_driver_as_the_engine_does() {
+    let headless = |args: &[&str]| selects_headless_display(&strings(args));
+    assert!(headless(&["--headless"]));
+    assert!(headless(&["--display-driver", "headless"]));
+    assert!(!headless(&[]));
+    assert!(!headless(&["--display-driver", "x11"]));
+    // The last display driver argument wins.
+    assert!(!headless(&["--headless", "--display-driver", "x11"]));
+    assert!(headless(&["--display-driver", "x11", "--headless"]));
+    // Everything after `--` or `++` is not an engine argument.
+    assert!(!headless(&["--", "--headless"]));
+    assert!(!headless(&["++", "--display-driver", "headless"]));
+    assert!(headless(&["--headless", "--", "--display-driver", "x11"]));
+
+    // Configured and command-line arguments are one list.
+    let mut config = named_instance_config();
+    config.game.launch_args = strings(&["--headless"]);
+    assert!(!launch_would_open_window(&config, &[], false, desktop_env));
+    assert!(launch_would_open_window(
+        &config,
+        &strings(&["--display-driver", "wayland"]),
+        false,
+        desktop_env
+    ));
+}
+
+#[test]
+fn window_guard_survives_a_test_profile_config_overlay() {
+    let config = named_instance_config();
+    let overlaid = config
+        .with_yaml_overlay(serde_yaml::from_str("game: { launchArgs: [--verbose] }").unwrap())
+        .unwrap();
+    assert!(overlaid.game.active_instance);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn window_guard_lets_an_attach_or_launch_reattach_to_a_running_game() {
+    let game = tempfile::tempdir().unwrap();
+    let assemblies = game.path().join("data_sts2_linux_x86_64");
+    fs::create_dir_all(&assemblies).unwrap();
+    fs::write(assemblies.join("sts2.dll"), []).unwrap();
+    fs::write(assemblies.join("GodotSharp.dll"), []).unwrap();
+    // Never created: the process match tells runs apart by this argument alone.
+    let user_dir = game.path().join("user");
+    let mut config = named_instance_config();
+    config.game.path = game.path().display().to_string();
+    config.game.assemblies_dir = Some(assemblies.display().to_string());
+    config.game.launch_executable = Some("/bin/sh".into());
+    config.game.user_dir = Some(user_dir.display().to_string());
+    config.game.launch_env.insert("DISPLAY".into(), ":1".into());
+    let args = GameLaunchArgs {
+        timeout_ms: 1,
+        interval_ms: 1,
+        rpc_timeout_ms: 1,
+        verify_stable_ms: 0,
+        no_detach_session: false,
+        disable_background_throttle: false,
+        verbose: false,
+        wait_quiescent_ms: 0,
+        quiescent_stable_samples: 1,
+        require_quiescent: false,
+        launch_args: Vec::new(),
+        allow_window: false,
+    };
+    let refusal = |policy| {
+        preflight_launch_window(&config, &args.launch_args, args.allow_window, policy)
+            .err()
+            .map(|error| error.payload["error"]["code"].clone())
+    };
+    let refused = Some(json!("launch_would_open_window"));
+
+    assert_eq!(refusal(LaunchPolicy::AttachOrLaunch), refused);
+
+    // A builtin keeps the shell itself waiting on its stdin, under its own command line.
+    let mut running = Command::new("/bin/sh")
+        .args(["-c", "read line", "game", "--user-dir"])
+        .arg(&user_dir)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let reattach = refusal(LaunchPolicy::AttachOrLaunch);
+    let relaunch = refusal(LaunchPolicy::ExplicitRelaunch);
+    // A bridge layout that no longer resolves does not hide the running game.
+    let mut unresolved = config.clone();
+    unresolved.game.assemblies_dir = Some(game.path().join("missing").display().to_string());
+    let unresolved_reattach = preflight_launch_window(
+        &unresolved,
+        &args.launch_args,
+        args.allow_window,
+        LaunchPolicy::AttachOrLaunch,
+    );
+    running.kill().unwrap();
+    running.wait().unwrap();
+
+    assert_eq!(reattach, None);
+    assert_eq!(relaunch, refused);
+    assert!(unresolved_reattach.is_ok(), "{unresolved_reattach:?}");
+    assert!(
+        !user_dir.exists(),
+        "the preflight must not create the user dir"
+    );
 }
