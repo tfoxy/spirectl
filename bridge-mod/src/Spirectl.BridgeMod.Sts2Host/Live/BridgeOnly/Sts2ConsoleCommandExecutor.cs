@@ -82,14 +82,7 @@ public sealed class Sts2ConsoleCommandExecutor : IConsoleCommandExecutor, IConso
             CmdResult result;
             if (dispatchPath == ConsoleCommandDispatchPath.Networked)
             {
-                result = console.ProcessCommand(line);
-                notices =
-                [
-                    new ConsoleCommandNoticeSnapshot(
-                        "networked-console-path",
-                        "The command was routed through STS2 DevConsole.ProcessCommand so networked console action enqueue semantics are preserved.",
-                        false)
-                ];
+                (result, notices) = SubmitNetworked(GetCommands(console), player, line, console.ProcessCommand);
             }
             else
             {
@@ -169,8 +162,7 @@ public sealed class Sts2ConsoleCommandExecutor : IConsoleCommandExecutor, IConso
                 var runState = RunManager.Instance?.DebugOnlyGetState();
                 var player = runState is null ? null : LocalContext.GetMe(runState);
                 var result = known
-                    ? cmd!.GetArgumentCompletions(player,
-                        ConsoleCommandCatalogMapping.Arguments(request.Args, request.Prefix))
+                    ? ArgumentCompletions(cmd!, player, request.Args, request.Prefix)
                     : console.GetCompletionResults(command);
                 return new ConsoleCompletionSnapshot(
                     request.RequestId, command, known, request.Args.Count,
@@ -186,6 +178,46 @@ public sealed class Sts2ConsoleCommandExecutor : IConsoleCommandExecutor, IConso
                     DiscoveryFailure(ex));
             }
         });
+
+    private (T Result, IReadOnlyList<ConsoleCommandNoticeSnapshot> Notices) SubmitNetworked<T>(
+        Dictionary<string, AbstractConsoleCmd> commands, Player? player, string line, Func<string, T> submit)
+    {
+        // Read the candidates first: running the command can change what the game offers.
+        var advice = UnknownArgumentNotice(commands, player, line);
+        var result = submit(line);
+        var routed = new ConsoleCommandNoticeSnapshot(
+            "networked-console-path",
+            "The command was routed through STS2 DevConsole.ProcessCommand so networked console action enqueue semantics are preserved.",
+            false);
+        return (result, advice is null ? [routed] : [routed, advice]);
+    }
+
+    private ConsoleCommandNoticeSnapshot? UnknownArgumentNotice(
+        Dictionary<string, AbstractConsoleCmd> commands, Player? player, string line)
+    {
+        // Advise on the line being submitted: the request's separate arguments can differ from it.
+        var tokens = line.Trim().Split(' ');
+        try
+        {
+            return commands.TryGetValue(tokens[0].ToLowerInvariant(), out var command)
+                ? ConsoleArgumentAdvice.Check(
+                    command.CmdName,
+                    tokens[1..],
+                    prefix => ArgumentCompletions(command, player, [], prefix).Candidates)
+                : null;
+        }
+        catch (Exception ex)
+        {
+            // Advice only: a command whose completion throws (a mod's, say) still runs.
+            _logStream.Write(BridgeLogLevel.Warn, LogTarget,
+                $"Could not check the arguments of console command '{line}': {ex}");
+            return null;
+        }
+    }
+
+    private static CompletionResult ArgumentCompletions(
+        AbstractConsoleCmd command, Player? player, IReadOnlyList<string> preceding, string prefix)
+        => command.GetArgumentCompletions(player, ConsoleCommandCatalogMapping.Arguments(preceding, prefix));
 
     private ConsoleCommandFailure DiscoveryFailure(Exception exception)
     {

@@ -664,6 +664,15 @@ public sealed partial class Sts2ActionHandler
             return ownershipFailure;
         }
 
+        var route = ResolveTurnActionRoute(
+            combatContext.ActionOwnerPlayerId,
+            combatContext.LocalPlayerId,
+            combatContext.IsActionOwnerHostLocalSeat);
+        if (route != TurnActionRoute.LocalCall)
+        {
+            return ExecuteQueuedTurnAction(request, route, combatContext);
+        }
+
         var isPlayerTurn = CombatManager.Instance is not null
             && CombatManager.Instance.IsInProgress
             && Sts2CombatFacts.IsPlayPhase(combatContext.ActionOwnerPlayer);
@@ -748,6 +757,15 @@ public sealed partial class Sts2ActionHandler
                 out var ownershipFailure))
         {
             return ownershipFailure;
+        }
+
+        var route = ResolveTurnActionRoute(
+            combatContext.ActionOwnerPlayerId,
+            combatContext.LocalPlayerId,
+            combatContext.IsActionOwnerHostLocalSeat);
+        if (route != TurnActionRoute.LocalCall)
+        {
+            return ExecuteQueuedTurnAction(request, route, combatContext);
         }
 
         var playerHasEndedTurn = combatContext.ActionOwnerPlayer is not null

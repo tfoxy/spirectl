@@ -1,7 +1,9 @@
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
@@ -63,6 +65,161 @@ public sealed partial class Sts2ActionHandler
             actionInstanceId: $"action:choose:{request.RequestId}",
             kind: request.Kind,
             message: $"Executed choice '{choiceId}'.");
+    }
+
+    /// <summary>How an end-turn or cancel-end-turn request for one seat reaches the game.</summary>
+    internal enum TurnActionRoute
+    {
+        /// <summary>The game's own networked action, which every peer receives.</summary>
+        GameQueue,
+
+        /// <summary>A call on this peer, for a host-local seat that has no peer to send an action.</summary>
+        LocalCall,
+
+        /// <summary>A real peer's seat, which only that peer may act for.</summary>
+        Refused,
+    }
+
+    /// <summary>What the game reports about a seat just before its turn action is submitted.</summary>
+    internal readonly record struct TurnActionFacts(
+        bool IsAlive,
+        bool IsReady,
+        bool IsQueuePlayPhase,
+        bool IsPlayerTurn,
+        bool ActionsDisabled,
+        bool CanUndo);
+
+    internal static TurnActionRoute ResolveTurnActionRoute(string ownerPlayerId, string localPlayerId, bool isHostLocalSeat)
+    {
+        if (string.Equals(ownerPlayerId, localPlayerId, StringComparison.Ordinal))
+        {
+            return TurnActionRoute.GameQueue;
+        }
+
+        return isHostLocalSeat ? TurnActionRoute.LocalCall : TurnActionRoute.Refused;
+    }
+
+    // Cancel never reads ActionsDisabled: the game disables a ready player's ordinary actions.
+    internal static string? TurnActionRefusal(SemanticActionKind kind, TurnActionFacts facts)
+    {
+        if (kind == SemanticActionKind.CancelEndTurn)
+        {
+            if (!facts.IsReady)
+            {
+                return "cancel-end-turn needs a player that has ended their turn.";
+            }
+
+            if (!facts.IsQueuePlayPhase)
+            {
+                return "The turn is already resolving, so the end turn can no longer be cancelled.";
+            }
+
+            return facts.CanUndo ? null : "The game does not allow this seat to cancel its end turn right now.";
+        }
+
+        if (!facts.IsAlive)
+        {
+            return "end-turn is not available for a dead player.";
+        }
+
+        if (facts.IsReady)
+        {
+            return "This player has already ended their turn.";
+        }
+
+        if (!facts.IsQueuePlayPhase)
+        {
+            return "end-turn is only available during the combat play phase.";
+        }
+
+        if (!facts.IsPlayerTurn)
+        {
+            return "It is not this player's turn.";
+        }
+
+        return facts.ActionsDisabled ? "The game has player actions disabled right now." : null;
+    }
+
+    // The submit call reports nothing back, so success means submitted: the result is provisional, and on a
+    // guest the action takes effect only after a network round trip.
+    internal ActionExecutionResult ExecuteQueuedTurnAction(
+        SemanticActionRequest request,
+        string playerId,
+        TurnActionRoute route,
+        Func<TurnActionFacts> readFacts,
+        Action submit)
+    {
+        var verb = request.Kind == SemanticActionKind.CancelEndTurn ? "cancel-end-turn" : "end-turn";
+
+        ActionExecutionResult Fail(ActionFailureCode code, string message)
+            => ActionExecutionResult.Failure(
+                kind: request.Kind,
+                code: code,
+                message: message,
+                details: [new ActionFailureDetail(Field: "player_id", Value: playerId, Note: message)]);
+
+        if (route != TurnActionRoute.GameQueue)
+        {
+            return Fail(ActionFailureCode.UnsupportedPerspective, $"{verb} for another peer's player must be sent by that peer.");
+        }
+
+        try
+        {
+            if (TurnActionRefusal(request.Kind, readFacts()) is { } refusal)
+            {
+                return Fail(ActionFailureCode.InvalidAction, refusal);
+            }
+
+            submit();
+        }
+        catch (Exception ex)
+        {
+            _logStream.Write(
+                BridgeLogLevel.Error,
+                "bridge.action",
+                $"Submitting {verb} for '{playerId}' failed: {ex.GetType().Name}: {ex.Message}");
+            return Fail(ActionFailureCode.RuntimeFailure, $"Could not submit {verb} to the game's action queue.");
+        }
+
+        _logStream.Write(BridgeLogLevel.Info, "bridge.action", $"Submitted {verb} for '{playerId}'.");
+        return ActionExecutionResult.Success(
+            actionInstanceId: $"action:{verb}:{request.RequestId}",
+            kind: request.Kind,
+            message: $"Submitted {verb} for '{playerId}' to the game's action queue.",
+            provisional: true);
+    }
+
+    private ActionExecutionResult ExecuteQueuedTurnAction(
+        SemanticActionRequest request,
+        TurnActionRoute route,
+        CombatActionContext context)
+    {
+        var player = context.ActionOwnerPlayer;
+        return ExecuteQueuedTurnAction(
+            request,
+            context.ActionOwnerPlayerId,
+            route,
+            () => ReadTurnActionFacts(player),
+            () =>
+            {
+                var turn = player.PlayerCombatState!.TurnNumber;
+                GameAction action = request.Kind == SemanticActionKind.CancelEndTurn
+                    ? new UndoEndPlayerTurnAction(player, turn)
+                    : new EndPlayerTurnAction(player, turn);
+                RunManager.Instance!.ActionQueueSynchronizer.RequestEnqueue(action);
+            });
+    }
+
+    private static TurnActionFacts ReadTurnActionFacts(Player player)
+    {
+        var combatManager = CombatManager.Instance!;
+        return new TurnActionFacts(
+            IsAlive: player.Creature.IsAlive,
+            IsReady: combatManager.IsPlayerReadyToEndTurn(player),
+            IsQueuePlayPhase: RunManager.Instance!.ActionQueueSynchronizer.CombatState == ActionSynchronizerCombatState.PlayPhase,
+            IsPlayerTurn: Sts2CombatFacts.IsPlayPhase(player),
+            ActionsDisabled: combatManager.PlayerActionsDisabled,
+            CanUndo: GameApiCombatActions.CanUndoReadyToEndTurn(combatManager, player));
     }
 
     private static bool TryInvokeEndTurn(Player? player)

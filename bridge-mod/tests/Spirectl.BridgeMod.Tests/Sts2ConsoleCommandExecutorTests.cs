@@ -1,4 +1,6 @@
+using System.Collections;
 using System.Reflection;
+using Spirectl.Sts2.Core.ConsoleCommands;
 using Spirectl.Sts2.Core.Logging;
 using Spirectl.Sts2.Core.Protocol;
 #if ENABLE_STS2_LIVE_HOST
@@ -29,6 +31,61 @@ public sealed class Sts2ConsoleCommandExecutorTests
         Assert.Equal(
             "MegaCrit.Sts2.Core.DevConsole.DevConsole",
             consoleField.FieldType.FullName);
+    }
+
+    // The line is what gets submitted; a request may carry no arguments, or ones that differ from it.
+    [Theory]
+    [InlineData("room Shpo", true)]
+    [InlineData("ROOM Shpo", true)]
+    [InlineData("room Shop", false)]
+    [InlineData("room Shop ", false)]
+    [InlineData("room shop", false)]
+    [InlineData("room", false)]
+    [InlineData("gold lots", false)]
+    public void NetworkedSubmissionAdvisesOnTheSubmittedLine(string line, bool unknown)
+    {
+        var executorType = typeof(Sts2ConsoleCommandExecutor);
+        var gameAssembly = executorType
+            .GetField("_console", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .FieldType.Assembly;
+        var submitNetworked = executorType
+            .GetMethod("SubmitNetworked", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .MakeGenericMethod(typeof(string));
+        var commands = (IDictionary)Activator.CreateInstance(submitNetworked.GetParameters()[0].ParameterType)!;
+        foreach (var (name, type) in new[] { ("room", "RoomConsoleCmd"), ("gold", "GoldConsoleCmd") })
+        {
+            commands.Add(name, Activator.CreateInstance(gameAssembly.GetType(
+                "MegaCrit.Sts2.Core.DevConsole.ConsoleCommands." + type, throwOnError: true)!));
+        }
+
+        var executor = new Sts2ConsoleCommandExecutor(new InMemoryLogStream(
+            capacity: 10,
+            source: DataSourceKind.Live,
+            provisional: false));
+        var submitted = new List<string>();
+        Func<string, string> submit = sent =>
+        {
+            submitted.Add(sent);
+            return "enqueued";
+        };
+
+        var (result, notices) = ((string, IReadOnlyList<ConsoleCommandNoticeSnapshot>))submitNetworked.Invoke(
+            executor,
+            [commands, null, line, submit])!;
+
+        Assert.Equal("enqueued", result);
+        Assert.Equal(line, Assert.Single(submitted));
+        Assert.Equal("networked-console-path", notices[0].Code);
+        if (unknown)
+        {
+            Assert.Equal(2, notices.Count);
+            Assert.Equal(ConsoleArgumentAdvice.UnknownArgumentCode, notices[1].Code);
+            Assert.Contains("Near matches: Shop", notices[1].Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Single(notices);
+        }
     }
 #else
     [Fact]
