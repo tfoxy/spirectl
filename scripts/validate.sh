@@ -18,6 +18,7 @@ Commands:
   bridge-tests            Run the default serial bridge validation command.
   bridge-build            Build the bridge host with serial MSBuild.
   bridge-live-host-tests  Run the live-host bridge tests. With no --filter this is the gate: it must exit 0.
+                          A test idle past --hang-timeout (default 5m) aborts the run and is named.
   npm-wrapper-tests       Run npm-wrapper tests with sandbox-blocker diagnostics.
   cli-tests               Run cargo fmt and the normal sts2 CLI integration test set.
   rust-proto-selected     Validate selected Rust/protobuf paths in isolation.
@@ -34,6 +35,7 @@ Examples:
   scripts/validate.sh dotnet-format --include bridge-mod/src/Foo.cs --json
   scripts/validate.sh bridge-tests --json
   scripts/validate.sh bridge-live-host-tests
+  scripts/validate.sh bridge-live-host-tests --hang-timeout 15m --json
   scripts/validate.sh bridge-live-host-tests --filter FullyQualifiedName~MapScreenInspector --assemblies-dir /tmp/sts2-assemblies --json
   scripts/validate.sh npm-wrapper-tests --json
   scripts/validate.sh cli-tests --json
@@ -866,6 +868,34 @@ print_bridge_test_summary() {
   rg -m1 '^(Passed|Failed)!  - Failed:' "$output_file" || true
 }
 
+# Blame's inactivity message. A plain testhost crash names its running test too, but is not a hang.
+bridge_test_hung() {
+  rg -q 'The specified inactivity time of .* has elapsed' "$1"
+}
+
+# The names dotnet lists as still running when it aborted, one per line.
+bridge_hung_test_names() {
+  awk '
+    /^The test running when the crash occurred:/ { listing = 1; next }
+    listing && /^[[:space:]]*$/ { exit }
+    listing { print }
+  ' "$1"
+}
+
+bridge_hang_sequence_file() {
+  sed -nE 's/^[[:space:]]+(.*Sequence_[^/]*\.xml)[[:space:]]*$/\1/p' "$1" | head -n 1
+}
+
+# Whether the caller's dotnet arguments already set an option, as `--name value`, `--name=value` or `--name:value`.
+has_option() {
+  local name="$1" arg
+  shift
+  for arg in "$@"; do
+    [[ "$arg" == "$name" || "$arg" == "$name="* || "$arg" == "$name:"* ]] && return 0
+  done
+  return 1
+}
+
 run_bridge_command_with_locked_retry() {
   local command_name="$1"
   shift
@@ -898,12 +928,12 @@ run_bridge_command_with_locked_retry() {
   else
     status=$?
   fi
-  if detect_socket_environment_block "$output_file"; then
+  if ! bridge_test_hung "$output_file" && detect_socket_environment_block "$output_file"; then
     emit_bridge_environment_blocked "$command_name" "$output_file" false "$@"
     rm -f "$output_file"
     return 125
   fi
-  if detect_locked_bridge_ref_output "$output_file"; then
+  if ! bridge_test_hung "$output_file" && detect_locked_bridge_ref_output "$output_file"; then
     retry_performed=true
     cleanup_bridge_ref_outputs cleanup_attempted cleanup_removed
     if run_command_capture "$output_file" "$@"; then
@@ -939,15 +969,26 @@ run_bridge_command_with_locked_retry() {
     else
       status=$?
     fi
-    if detect_socket_environment_block "$output_file"; then
+    if ! bridge_test_hung "$output_file" && detect_socket_environment_block "$output_file"; then
       emit_bridge_environment_blocked "$command_name" "$output_file" true "$@"
       rm -f "$output_file"
       return 125
     fi
   fi
 
+  local code="validation_failed"
+  local message="validation command failed with exit code $status"
+  local sequence_file=""
+  local -a hung_tests=()
+  if bridge_test_hung "$output_file"; then
+    code="test_hang_timeout"
+    mapfile -t hung_tests < <(bridge_hung_test_names "$output_file")
+    sequence_file="$(bridge_hang_sequence_file "$output_file")"
+    message="test run hung and was aborted; still running: ${hung_tests[*]:-unknown}; sequence file: ${sequence_file:-none}"
+  fi
+
   if [[ "$VALIDATE_JSON" == "true" ]]; then
-    printf '{"command":"%s","status":"failed","code":"validation_failed","argv":[' "$(json_escape "$command_name")"
+    printf '{"command":"%s","status":"failed","code":"%s","argv":[' "$(json_escape "$command_name")" "$code"
     local first=1
     for arg in "$@"; do
       if (( first )); then first=0; else printf ','; fi
@@ -964,13 +1005,21 @@ run_bridge_command_with_locked_retry() {
       (( idx == 0 )) || printf ','
       printf '"%s"' "$(json_escape "${cleanup_removed[$idx]}")"
     done
-    printf ']},"diagnostics":"%s","message":"validation command failed with exit code %s"%s}\n' \
+    printf ']},"diagnostics":"%s","message":"%s"' \
       "$(json_escape "$(tail -n 80 "$output_file")")" \
-      "$status" \
-      "$(bridge_test_counts_field "$output_file" "$@")"
+      "$(json_escape "$message")"
+    if [[ "$code" == "test_hang_timeout" ]]; then
+      printf ',"runningTests":['
+      for idx in "${!hung_tests[@]}"; do
+        (( idx == 0 )) || printf ','
+        printf '"%s"' "$(json_escape "${hung_tests[$idx]}")"
+      done
+      printf '],"sequenceFile":"%s"' "$(json_escape "$sequence_file")"
+    fi
+    printf '%s}\n' "$(bridge_test_counts_field "$output_file" "$@")"
   else
     cat "$output_file" >&2
-    printf 'validation command failed with exit code %s\n' "$status" >&2
+    printf '%s\n' "$message" >&2
   fi
   rm -f "$output_file"
   return "$status"
@@ -1937,6 +1986,8 @@ EOF
     strip_json_flag args "$@"
     argv=(dotnet test bridge-mod/tests/Spirectl.BridgeMod.Tests/Spirectl.BridgeMod.Tests.csproj -m:1 -nodeReuse:false -p:UseSharedCompilation=false -p:RunSts2LiveHostTests=true)
     explicit_assemblies_dir=""
+    hang_timeout="5m"
+    caller_argv=()
     passthrough=false
     i=0
     while (( i < ${#args[@]} )); do
@@ -1946,6 +1997,7 @@ EOF
         continue
       fi
       if [[ "$passthrough" == "true" ]]; then
+        caller_argv+=("${args[$i]}")
         argv+=("${args[$i]}")
       else
         case "${args[$i]}" in
@@ -1957,6 +2009,11 @@ EOF
           --assemblies-dir)
             (( i + 1 < ${#args[@]} )) || fail "$command" "missing_argument" "--assemblies-dir requires a value"
             explicit_assemblies_dir="${args[$((i + 1))]}"
+            i=$((i + 1))
+            ;;
+          --hang-timeout)
+            (( i + 1 < ${#args[@]} )) || fail "$command" "missing_argument" "--hang-timeout requires a value"
+            hang_timeout="${args[$((i + 1))]}"
             i=$((i + 1))
             ;;
           *)
@@ -1973,7 +2030,13 @@ EOF
     if [[ ! -f "$assemblies_dir/sts2.dll" || ! -f "$assemblies_dir/GodotSharp.dll" ]]; then
       fail "$command" "missing_live_host_assemblies" "bridge-live-host-tests requires sts2.dll and GodotSharp.dll in assemblies directory: $assemblies_dir"
     fi
+    # A hung test fails the leg by name instead of stalling it. Each default yields to the caller's own option.
+    has_option --blame-hang "${caller_argv[@]}" || argv+=(--blame-hang)
+    has_option --blame-hang-timeout "${caller_argv[@]}" || argv+=(--blame-hang-timeout "$hang_timeout")
+    has_option --blame-hang-dump-type "${caller_argv[@]}" || argv+=(--blame-hang-dump-type none)
     argv+=("-p:Sts2AssembliesDir=$assemblies_dir")
+    # The hang report and the counts are read from dotnet's English wording.
+    export DOTNET_CLI_UI_LANGUAGE=en-US
     run_bridge_command_with_locked_retry "$command" "${argv[@]}"
     ;;
   npm-wrapper-tests)

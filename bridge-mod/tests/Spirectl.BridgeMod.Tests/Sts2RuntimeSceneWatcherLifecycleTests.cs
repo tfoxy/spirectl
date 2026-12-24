@@ -1,5 +1,6 @@
 #if ENABLE_STS2_LIVE_HOST
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Spirectl.Sts2.Core.SceneInspection;
 using Spirectl.Sts2.Live;
 using Xunit;
@@ -14,8 +15,10 @@ public sealed class Sts2RuntimeSceneWatcherLifecycleTests : IDisposable
         Sts2SceneAnimationCallbacks.ResetForTests();
     }
 
-    [Fact]
-    public async Task StaleSuspendCannotDismantleAResubscribedGeneration()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StaleSuspendCannotDismantleAResubscribedGeneration(bool resumeOnAnotherThread)
     {
         var scheduled = new ConcurrentQueue<Action>();
         using var wake = new ManualResetEventSlim();
@@ -26,29 +29,41 @@ public sealed class Sts2RuntimeSceneWatcherLifecycleTests : IDisposable
             wake.Set();
         });
         Sts2MainThreadDispatcher.Capture(context);
-        using var watcher = new Sts2RuntimeSceneWatcher();
-        var first = watcher.Subscribe(_ => { });
-
-        Assert.Equal(1, Sts2MainThreadDispatcher.MainThreadTickLeaseCount);
-        Assert.NotNull(Sts2SceneAnimationCallbacks.HasOpenWindow);
-
-        var oldCleanup = Task.Run(first.Dispose);
-        Assert.True(wake.Wait(TimeSpan.FromSeconds(2)), "last-unsubscribe cleanup was queued");
-
-        var resumed = watcher.Subscribe(_ => { });
-        Assert.Equal(1, Sts2MainThreadDispatcher.MainThreadTickLeaseCount);
-        while (scheduled.TryDequeue(out var drain))
+        var watcher = new Sts2RuntimeSceneWatcher();
+        try
         {
-            drain();
+            var first = watcher.Subscribe(_ => { });
+
+            Assert.Equal(1, Sts2MainThreadDispatcher.MainThreadTickLeaseCount);
+            Assert.NotNull(Sts2SceneAnimationCallbacks.HasOpenWindow);
+
+            var oldCleanup = Task.Run(first.Dispose);
+            Assert.True(wake.Wait(TimeSpan.FromSeconds(2)), "last-unsubscribe cleanup was queued");
+
+            var resumed = watcher.Subscribe(_ => { });
+            Assert.Equal(1, Sts2MainThreadDispatcher.MainThreadTickLeaseCount);
+            while (scheduled.TryDequeue(out var drain))
+            {
+                drain();
+            }
+            await oldCleanup.WaitAsync(TimeSpan.FromSeconds(2));
+
+            Assert.Equal(1, Sts2MainThreadDispatcher.MainThreadTickLeaseCount);
+            Assert.NotNull(Sts2SceneAnimationCallbacks.HasOpenWindow);
+
+            if (resumeOnAnotherThread)
+            {
+                await new NewThreadAwaiter();
+            }
+
+            DisposeWhileDraining(resumed, scheduled, wake);
+            Assert.Equal(0, Sts2MainThreadDispatcher.MainThreadTickLeaseCount);
+            Assert.Null(Sts2SceneAnimationCallbacks.HasOpenWindow);
         }
-        await oldCleanup.WaitAsync(TimeSpan.FromSeconds(2));
-
-        Assert.Equal(1, Sts2MainThreadDispatcher.MainThreadTickLeaseCount);
-        Assert.NotNull(Sts2SceneAnimationCallbacks.HasOpenWindow);
-
-        resumed.Dispose();
-        Assert.Equal(0, Sts2MainThreadDispatcher.MainThreadTickLeaseCount);
-        Assert.Null(Sts2SceneAnimationCallbacks.HasOpenWindow);
+        finally
+        {
+            DisposeWhileDraining(watcher, scheduled, wake);
+        }
     }
 
     [Fact]
@@ -263,6 +278,40 @@ public sealed class Sts2RuntimeSceneWatcherLifecycleTests : IDisposable
 
         Assert.Empty(received);
         Assert.Empty(newcomerEvents);
+    }
+
+    // Unsubscribe and watcher disposal block until their teardown runs on the captured thread. The fake context has no
+    // main loop and an await can leave the test on another thread, so dispose aside and drain the context here.
+    private static void DisposeWhileDraining(
+        IDisposable disposable,
+        ConcurrentQueue<Action> scheduled,
+        ManualResetEventSlim wake)
+    {
+        var disposal = Task.Run(disposable.Dispose);
+        WaitHandle[] progress = [wake.WaitHandle, ((IAsyncResult)disposal).AsyncWaitHandle];
+        while (!disposal.IsCompleted)
+        {
+            Assert.NotEqual(WaitHandle.WaitTimeout, WaitHandle.WaitAny(progress, TimeSpan.FromSeconds(2)));
+            wake.Reset();
+            while (scheduled.TryDequeue(out var drain))
+            {
+                drain();
+            }
+        }
+
+        disposal.GetAwaiter().GetResult();
+    }
+
+    // Resumes the awaiting test on a thread of its own, which is never the captured one.
+    private readonly struct NewThreadAwaiter : INotifyCompletion
+    {
+        public bool IsCompleted => false;
+
+        public NewThreadAwaiter GetAwaiter() => this;
+
+        public void GetResult() { }
+
+        public void OnCompleted(Action continuation) => new Thread(() => continuation()) { IsBackground = true }.Start();
     }
 
     private static RuntimeSceneDelta Delta(bool full)

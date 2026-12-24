@@ -580,6 +580,24 @@ regression, not a known failure; a filter that matches no test fails with `zero_
 It resolves the assemblies directory from `STS2_ASSEMBLIES_DIR` or `sts2.local.yaml`; pass `--assemblies-dir` only to
 point it at a different install. A worktree needs its own copy of `sts2.local.yaml`, or `Live/` is silently not compiled.
 
+A hung test fails the leg instead of stalling it. The wrapper passes `--blame-hang --blame-hang-timeout 5m
+--blame-hang-dump-type none`, so a test host idle for that long is aborted. Change the duration with
+`--hang-timeout <duration>` (`90s`, `15m`, `1h`); a `--blame-hang*` option given after `--` replaces the wrapper's
+own. The failure has `code: "test_hang_timeout"`, `runningTests` (the tests still running at the abort),
+`sequenceFile` (dotnet's record of each started test and whether it completed) and, in `tests`, the counts of what
+had completed. `scripts/test-validate-hang-timeout.sh` checks this against a fake `dotnet`.
+
+```bash
+scripts/validate.sh bridge-live-host-tests --hang-timeout 15m --json
+```
+
+```json
+{ "command": "bridge-live-host-tests", "status": "failed", "code": "test_hang_timeout",
+  "runningTests": ["Spirectl.BridgeMod.Tests.ExampleTests.NeverReturns"],
+  "sequenceFile": "/path/to/TestResults/<run id>/Sequence_<id>.xml",
+  "tests": { "passed": 5, "failed": 0, "skipped": 0, "total": 5 } }
+```
+
 A quarantined test is skipped with a stated reason and carries an xunit `Category` trait, so it can still be run on
 demand and the whole set can be listed with `--filter "Category=RequiresGodotEngine|Category=RequiresGameModelDb|Category=RequiresHarmonyRuntime"`.
 
