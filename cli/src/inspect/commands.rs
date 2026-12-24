@@ -92,10 +92,44 @@ pub(crate) const COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         name: "act mouse click",
-        summary: "Dangerous raw mouse click in canvas (default) or window pixel coordinates; screenshot pixels use --space window.",
+        summary: "Operator-only dangerous raw mouse click in canvas (default) or window pixel coordinates; screenshot pixels use --space window.",
         status: "implemented",
         read_only: false,
         examples: &["sts2 --mode dangerous act mouse click --space window --x 100 --y 200"],
+    },
+    CommandInfo {
+        name: "act mouse move",
+        summary: "Operator-only dangerous raw pointer move.",
+        status: "implemented",
+        read_only: false,
+        examples: &["sts2 --mode dangerous act mouse move --x 640 --y 360"],
+    },
+    CommandInfo {
+        name: "act mouse drag",
+        summary: "Operator-only dangerous raw drag; one request that the bridge completes and releases.",
+        status: "implemented",
+        read_only: false,
+        examples: &[
+            "sts2 --mode dangerous act mouse drag --from 960,900 --to 960,400",
+            "sts2 --mode dangerous act mouse drag --from 960,900 --to 1300,450 --duration-ms 600",
+        ],
+    },
+    CommandInfo {
+        name: "act mouse wheel",
+        summary: "Operator-only dangerous raw wheel notches at a point; negative delta is up.",
+        status: "implemented",
+        read_only: false,
+        examples: &["sts2 --mode dangerous act mouse wheel --x 960 --y 540 --delta -3"],
+    },
+    CommandInfo {
+        name: "act key",
+        summary: "Operator-only dangerous raw key press and release, by browser KeyboardEvent.code.",
+        status: "implemented",
+        read_only: false,
+        examples: &[
+            "sts2 --mode dangerous act key Escape",
+            "sts2 --mode dangerous act key KeyE --modifiers ctrl,shift",
+        ],
     },
     CommandInfo {
         name: "act select-map-node",

@@ -295,6 +295,22 @@ impl AppError {
         }
     }
 
+    pub(crate) fn bridge_action_unsupported(command: &str, action: &str) -> Self {
+        Self {
+            exit_code: 3,
+            payload: json!({
+                "error": {
+                    "code": "bridge_action_unsupported",
+                    "command": command,
+                    "action": action,
+                    "message": format!(
+                        "The installed bridge does not support the {action} action. Reinstall it with `sts2 game install-bridge` and restart the game."
+                    ),
+                }
+            }),
+        }
+    }
+
     pub(crate) fn bridge(error: bridge::proto::BridgeError) -> Self {
         Self {
             exit_code: bridge_error_exit_code(&error),

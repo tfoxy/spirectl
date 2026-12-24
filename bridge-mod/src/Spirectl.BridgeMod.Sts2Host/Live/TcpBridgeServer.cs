@@ -34,6 +34,7 @@ public sealed class TcpBridgeServer(BridgeRuntime runtime, HostedBridgeHost host
     public async ValueTask DisposeAsync()
     {
         _lifetime?.Cancel();
+        HostedBridgeServerFactory.CancelInjectedInput(_runtime);
 
         _listener?.Stop();
         _listener = null;

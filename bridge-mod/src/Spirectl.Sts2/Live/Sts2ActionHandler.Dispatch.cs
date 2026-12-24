@@ -16,6 +16,11 @@ public sealed partial class Sts2ActionHandler
                 return blocked;
             }
 
+            if (_drag.Refusal(request.Kind) is { } dragging)
+            {
+                return dragging;
+            }
+
             return request.Kind switch
             {
                 SemanticActionKind.PlayCard => ExecutePlayCard(request),
@@ -79,6 +84,10 @@ public sealed partial class Sts2ActionHandler
                 SemanticActionKind.DeselectHandCard => ExecuteDeselectHandCard(request),
                 SemanticActionKind.ConfirmHandSelection => ExecuteConfirmHandSelection(request),
                 SemanticActionKind.MouseClick => ExecuteMouseClick(request),
+                SemanticActionKind.MouseMove => ExecuteMouseMove(request),
+                SemanticActionKind.MouseDrag => DragNeedsFrames(request),
+                SemanticActionKind.MouseWheel => ExecuteMouseWheel(request),
+                SemanticActionKind.KeyPress => ExecuteKeyInput(request),
                 SemanticActionKind.HoverElement => ExecuteHoverElement(request),
                 SemanticActionKind.KeyInput => ExecuteKeyInput(request),
                 SemanticActionKind.ControllerInput => ExecuteControllerInput(request),

@@ -401,6 +401,7 @@ public enum RuntimeSceneFailureCode
     InvalidNodePath,
     BridgeNotAttached,
     RuntimeFailure,
+    NotEnabled,
 }
 
 public sealed record RuntimeSceneFailure(

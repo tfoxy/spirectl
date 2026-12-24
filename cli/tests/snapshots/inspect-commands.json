@@ -84,7 +84,45 @@
       "name": "act mouse click",
       "readOnly": false,
       "status": "implemented",
-      "summary": "Dangerous raw mouse click in canvas (default) or window pixel coordinates; screenshot pixels use --space window."
+      "summary": "Operator-only dangerous raw mouse click in canvas (default) or window pixel coordinates; screenshot pixels use --space window."
+    },
+    {
+      "examples": [
+        "sts2 --mode dangerous act mouse move --x 640 --y 360"
+      ],
+      "name": "act mouse move",
+      "readOnly": false,
+      "status": "implemented",
+      "summary": "Operator-only dangerous raw pointer move."
+    },
+    {
+      "examples": [
+        "sts2 --mode dangerous act mouse drag --from 960,900 --to 960,400",
+        "sts2 --mode dangerous act mouse drag --from 960,900 --to 1300,450 --duration-ms 600"
+      ],
+      "name": "act mouse drag",
+      "readOnly": false,
+      "status": "implemented",
+      "summary": "Operator-only dangerous raw drag; one request that the bridge completes and releases."
+    },
+    {
+      "examples": [
+        "sts2 --mode dangerous act mouse wheel --x 960 --y 540 --delta -3"
+      ],
+      "name": "act mouse wheel",
+      "readOnly": false,
+      "status": "implemented",
+      "summary": "Operator-only dangerous raw wheel notches at a point; negative delta is up."
+    },
+    {
+      "examples": [
+        "sts2 --mode dangerous act key Escape",
+        "sts2 --mode dangerous act key KeyE --modifiers ctrl,shift"
+      ],
+      "name": "act key",
+      "readOnly": false,
+      "status": "implemented",
+      "summary": "Operator-only dangerous raw key press and release, by browser KeyboardEvent.code."
     },
     {
       "examples": [

@@ -521,6 +521,8 @@ pub enum ActSubcommand {
     #[command(name = "cancel-selection")]
     CancelSelection(PlayerScopedActionArgs),
     Mouse(MouseCommand),
+    /// Dangerous raw input: press and release a key.
+    Key(KeyArgs),
     #[command(name = "use-potion")]
     UsePotion(UsePotionArgs),
     #[command(name = "open-potion-popup")]
@@ -858,7 +860,14 @@ pub struct MouseCommand {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum MouseSubcommand {
+    /// Dangerous raw input: click at a point.
     Click(MouseClickArgs),
+    /// Dangerous raw input: move the pointer.
+    Move(MouseMoveArgs),
+    /// Dangerous raw input: press, drag and release in one request.
+    Drag(MouseDragArgs),
+    /// Dangerous raw input: turn the wheel at a point.
+    Wheel(MouseWheelArgs),
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq, Default)]
@@ -870,10 +879,10 @@ pub enum MouseCoordinateSpaceArg {
 
 #[derive(Debug, Clone, Args)]
 pub struct MouseClickArgs {
-    #[arg(long)]
+    #[arg(long, value_parser = parse_pixel, allow_negative_numbers = true)]
     pub x: i32,
 
-    #[arg(long)]
+    #[arg(long, value_parser = parse_pixel, allow_negative_numbers = true)]
     pub y: i32,
 
     #[arg(long, value_enum, default_value_t = MouseButtonArg::Left)]
@@ -882,6 +891,157 @@ pub struct MouseClickArgs {
     /// Coordinate space: canvas by default; use window for screenshot pixels.
     #[arg(long, value_enum, default_value = "canvas")]
     pub space: MouseCoordinateSpaceArg,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct MouseMoveArgs {
+    #[arg(long, value_parser = parse_pixel, allow_negative_numbers = true)]
+    pub x: i32,
+
+    #[arg(long, value_parser = parse_pixel, allow_negative_numbers = true)]
+    pub y: i32,
+
+    /// Coordinate space: canvas by default; use window for screenshot pixels.
+    #[arg(long, value_enum, default_value = "canvas")]
+    pub space: MouseCoordinateSpaceArg,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct MouseDragArgs {
+    /// Where the button goes down, as x,y.
+    #[arg(long, value_name = "X,Y", value_parser = parse_pixel_point)]
+    pub from: PixelPoint,
+
+    /// Where the button is released, as x,y.
+    #[arg(long, value_name = "X,Y", value_parser = parse_pixel_point)]
+    pub to: PixelPoint,
+
+    /// Most motion events between press and release (1 to 120).
+    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=120))]
+    pub steps: u32,
+
+    /// How long the drag takes (at most 10000).
+    #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u32).range(0..=10_000))]
+    pub duration_ms: u32,
+
+    #[arg(long, value_enum, default_value_t = MouseButtonArg::Left)]
+    pub button: MouseButtonArg,
+
+    /// Coordinate space: canvas by default; use window for screenshot pixels.
+    #[arg(long, value_enum, default_value = "canvas")]
+    pub space: MouseCoordinateSpaceArg,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct MouseWheelArgs {
+    #[arg(long, value_parser = parse_pixel, allow_negative_numbers = true)]
+    pub x: i32,
+
+    #[arg(long, value_parser = parse_pixel, allow_negative_numbers = true)]
+    pub y: i32,
+
+    /// Wheel notches, 1 to 20 in either direction; negative is up.
+    #[arg(long, value_parser = parse_wheel_delta, allow_negative_numbers = true)]
+    pub delta: i32,
+
+    /// Coordinate space: canvas by default; use window for screenshot pixels.
+    #[arg(long, value_enum, default_value = "canvas")]
+    pub space: MouseCoordinateSpaceArg,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct KeyArgs {
+    /// Browser KeyboardEvent.code, e.g. KeyE, Digit1, Escape or ArrowDown.
+    #[arg(value_parser = parse_key_code)]
+    pub key: String,
+
+    /// Modifiers held with the key, comma separated.
+    #[arg(long, value_enum, value_delimiter = ',')]
+    pub modifiers: Vec<KeyModifierArg>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
+pub enum KeyModifierArg {
+    Ctrl,
+    Shift,
+    Alt,
+    Meta,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PixelPoint {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// A coordinate, rounded to the nearest pixel: `dev scene hover` reports decimals. The sign is checked before
+/// rounding, which would otherwise turn -0.4 into pixel zero.
+fn parse_pixel(raw: &str) -> Result<i32, String> {
+    raw.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| *value >= 0.0)
+        .map(f64::round)
+        .filter(|value| *value <= f64::from(i32::MAX))
+        .map(|value| value as i32)
+        .ok_or_else(|| format!("'{raw}' is not a pixel coordinate; use a number of at least 0"))
+}
+
+fn parse_pixel_point(raw: &str) -> Result<PixelPoint, String> {
+    let (x, y) = raw
+        .split_once(',')
+        .ok_or_else(|| format!("'{raw}' is not a point; use x,y"))?;
+    Ok(PixelPoint {
+        x: parse_pixel(x)?,
+        y: parse_pixel(y)?,
+    })
+}
+
+fn parse_wheel_delta(raw: &str) -> Result<i32, String> {
+    raw.parse::<i32>()
+        .ok()
+        .filter(|delta| *delta != 0 && (-20..=20).contains(delta))
+        .ok_or_else(|| "use 1 to 20 notches; negative is up".to_string())
+}
+
+/// The codes the bridge can map to a game key (its `Sts2BrowserKeyMap`).
+fn parse_key_code(raw: &str) -> Result<String, String> {
+    const NAMED: [&str; 17] = [
+        "Enter",
+        "NumpadEnter",
+        "Escape",
+        "Space",
+        "Tab",
+        "Backspace",
+        "Delete",
+        "ArrowUp",
+        "ArrowDown",
+        "ArrowLeft",
+        "ArrowRight",
+        "Home",
+        "End",
+        "PageUp",
+        "PageDown",
+        "Minus",
+        "Equal",
+    ];
+    let single = |prefix: &str, allowed: fn(&u8) -> bool| matches!(raw.strip_prefix(prefix), Some(rest) if rest.len() == 1 && allowed(&rest.as_bytes()[0]));
+    let function_key = raw
+        .strip_prefix('F')
+        .is_some_and(|n| (1..=12).any(|key| n == key.to_string()));
+    if NAMED.contains(&raw)
+        || function_key
+        || single("Key", u8::is_ascii_uppercase)
+        || single("Digit", u8::is_ascii_digit)
+        || single("Numpad", u8::is_ascii_digit)
+    {
+        Ok(raw.to_string())
+    } else {
+        Err(format!(
+            "unknown key '{raw}'; use a browser KeyboardEvent.code, e.g. KeyE, Digit1, Numpad0, \
+             Escape, Enter, Space, Tab, ArrowUp, PageDown or F1"
+        ))
+    }
 }
 
 #[derive(Debug, Clone, Subcommand)]

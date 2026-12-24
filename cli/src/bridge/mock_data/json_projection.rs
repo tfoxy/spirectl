@@ -230,8 +230,8 @@ pub(super) fn action_kind_descriptor_json(action: &proto::ActionDescriptor) -> V
             action.summary.as_str()
         },
         "fallback": kind == proto::ActionKind::Choose,
-        "dangerous": kind == proto::ActionKind::MouseClick,
-        "modes": if kind == proto::ActionKind::MouseClick {
+        "dangerous": is_raw_input(kind),
+        "modes": if is_raw_input(kind) {
             vec!["dangerous"]
         } else if matches!(kind, proto::ActionKind::Tutorials | proto::ActionKind::Autoslay) {
             vec!["dev"]
@@ -242,9 +242,24 @@ pub(super) fn action_kind_descriptor_json(action: &proto::ActionDescriptor) -> V
     })
 }
 
+fn is_raw_input(kind: proto::ActionKind) -> bool {
+    matches!(
+        kind,
+        proto::ActionKind::MouseClick
+            | proto::ActionKind::MouseMove
+            | proto::ActionKind::MouseDrag
+            | proto::ActionKind::MouseWheel
+            | proto::ActionKind::KeyPress
+    )
+}
+
 pub(super) fn default_perspective_behavior_for_action(kind: proto::ActionKind) -> &'static str {
     match kind {
-        proto::ActionKind::MouseClick => "dangerous-viewport",
+        proto::ActionKind::MouseClick
+        | proto::ActionKind::MouseMove
+        | proto::ActionKind::MouseDrag
+        | proto::ActionKind::MouseWheel
+        | proto::ActionKind::KeyPress => "dangerous-viewport",
         proto::ActionKind::Choose
         | proto::ActionKind::DismissModal
         | proto::ActionKind::Tutorials
@@ -313,7 +328,7 @@ pub(super) fn default_perspective_behavior_for_action(kind: proto::ActionKind) -
 pub(super) fn default_failure_reason_codes_for_action(
     kind: proto::ActionKind,
 ) -> Vec<&'static str> {
-    if kind == proto::ActionKind::MouseClick {
+    if is_raw_input(kind) {
         vec![
             "dangerous_mode_required",
             "invalid_action",
@@ -423,7 +438,11 @@ pub(super) fn screen_types_for_action(kind: proto::ActionKind) -> Vec<&'static s
         | proto::ActionKind::Tutorials
         | proto::ActionKind::Autoslay => vec!["any"],
         proto::ActionKind::Choose => vec!["generic", "modded", "unmodeled-visible-choice"],
-        proto::ActionKind::MouseClick => vec!["viewport"],
+        proto::ActionKind::MouseClick
+        | proto::ActionKind::MouseMove
+        | proto::ActionKind::MouseDrag
+        | proto::ActionKind::MouseWheel
+        | proto::ActionKind::KeyPress => vec!["viewport"],
         // Dev-only host-side heal: works anywhere a run is active (in or out of combat).
         proto::ActionKind::Heal => vec!["run"],
         proto::ActionKind::Unspecified => Vec::new(),

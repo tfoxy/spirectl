@@ -57,6 +57,19 @@ public static class HostedBridgeServerFactory
         return $"Live {endpoint.EndpointKind} bridge host stopped.";
     }
 
+    /// <summary>A stopping transport must not leave the game with a button or key held down.</summary>
+    public static void CancelInjectedInput(BridgeRuntime runtime)
+    {
+        try
+        {
+            runtime.CancelInjectedInput();
+        }
+        catch (Exception ex)
+        {
+            LogTransportMessage(runtime, BridgeLogLevel.Error, $"Cancelling injected input on stop failed: {ex}");
+        }
+    }
+
     public static void LogTransportMessage(
         BridgeRuntime runtime,
         BridgeLogLevel level,

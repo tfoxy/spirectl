@@ -50,6 +50,8 @@ public static class Sts2BlockingModalResolver
 
     public static ActionExecutionResult? Precheck(SemanticActionKind kind, Modal? modal)
         => modal is null || kind is SemanticActionKind.DismissModal or SemanticActionKind.MouseClick
+            or SemanticActionKind.MouseMove or SemanticActionKind.MouseDrag or SemanticActionKind.MouseWheel
+            or SemanticActionKind.KeyPress
             or SemanticActionKind.HoverElement or SemanticActionKind.KeyInput or SemanticActionKind.ControllerInput
             or SemanticActionKind.DisconnectClient or SemanticActionKind.SetClientName
             ? null

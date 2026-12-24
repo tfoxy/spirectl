@@ -740,6 +740,10 @@ public static class DebugStateQueryEvaluator
             SemanticActionKind.SortDeckView => "sort-deck-view",
             SemanticActionKind.ToggleDeckViewUpgrades => "toggle-deck-view-upgrades",
             SemanticActionKind.MouseClick => "mouse-click",
+            SemanticActionKind.MouseMove => "mouse-move",
+            SemanticActionKind.MouseDrag => "mouse-drag",
+            SemanticActionKind.MouseWheel => "mouse-wheel",
+            SemanticActionKind.KeyPress => "key-press",
             _ => kind.ToString(),
         };
     }

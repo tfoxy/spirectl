@@ -221,7 +221,11 @@ pub(crate) fn canonical_act_usage_command(command: &ActSubcommand) -> &'static s
         ActSubcommand::CancelSelection(_) => "act cancel-selection",
         ActSubcommand::Mouse(command) => match &command.command {
             MouseSubcommand::Click(_) => "act mouse click",
+            MouseSubcommand::Move(_) => "act mouse move",
+            MouseSubcommand::Drag(_) => "act mouse drag",
+            MouseSubcommand::Wheel(_) => "act mouse wheel",
         },
+        ActSubcommand::Key(_) => "act key",
         ActSubcommand::UsePotion(_) => "act use-potion",
         ActSubcommand::OpenPotionPopup(_) => "act open-potion-popup",
         ActSubcommand::StartPotionTargeting(_) => "act start-potion-targeting",

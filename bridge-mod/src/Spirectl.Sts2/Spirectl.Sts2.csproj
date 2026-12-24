@@ -389,6 +389,7 @@
     <Compile Include="Live/Sts2ActionHandler.InspectRelic.cs" />
     <Compile Include="Live/Sts2ActionHandler.Modal.cs" />
     <Compile Include="Live/Sts2ActionHandler.Multiplayer.cs" />
+    <Compile Include="Live/Sts2ActionHandler.Pointer.cs" />
     <Compile Include="Live/Sts2ActionHandler.RewardCommit.cs" />
     <Compile Include="Live/Sts2ActionHandler.RewardCommit.Full.cs" />
     <Compile Include="Live/Sts2ActionHandler.ScreenIntents.cs" />
@@ -515,6 +516,7 @@
     <Sts2EmbeddedExcluded Include="Live/Sts2ReusableLiveComposition.cs" />
     <Sts2EmbeddedExcluded Include="GameApi/Sts2GameApiProbe.GameVersion.cs" />
     <Sts2EmbeddedExcluded Include="Live/Sts2ActionHandler.Dispatch.cs" />
+    <Sts2EmbeddedExcluded Include="Live/Sts2ActionHandler.Pointer.cs" />
     <Sts2EmbeddedExcluded Include="Common/Sts2ActionDescriptorCatalog.cs" />
 
     <!-- The legacy state-extractor lane. The embedded facade reads state through Sts2StateProvider and never

@@ -45,6 +45,7 @@ public sealed class UnixSocketBridgeServer(BridgeRuntime runtime, HostedBridgeHo
     public async ValueTask DisposeAsync()
     {
         _lifetime?.Cancel();
+        HostedBridgeServerFactory.CancelInjectedInput(_runtime);
 
         _listener?.Dispose();
         _listener = null;

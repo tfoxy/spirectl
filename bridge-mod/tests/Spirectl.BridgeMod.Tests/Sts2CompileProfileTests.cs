@@ -119,6 +119,7 @@ public sealed class Sts2CompileProfileTests
         "Live/Sts2ActionHandler.DeckView.cs",
         "Live/Sts2ActionHandler.HandSelection.cs",
         "Live/Sts2ActionHandler.InspectRelic.cs",
+        "Live/Sts2ActionHandler.Pointer.cs",
         "Live/Sts2ActionHandler.TopBar.cs",
         "Live/Sts2ActionHandler.ContextOwnership.Full.cs",
         "Live/Sts2ActionHandler.FailuresInputTypes.Full.cs",

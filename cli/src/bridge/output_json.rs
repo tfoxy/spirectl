@@ -499,6 +499,10 @@ pub fn action_kind_name(value: proto::ActionKind) -> &'static str {
         proto::ActionKind::DrawMapStroke => "draw-map-stroke",
         proto::ActionKind::ClearMapDrawings => "clear-map-drawings",
         proto::ActionKind::Heal => "heal",
+        proto::ActionKind::MouseMove => "mouse-move",
+        proto::ActionKind::MouseDrag => "mouse-drag",
+        proto::ActionKind::MouseWheel => "mouse-wheel",
+        proto::ActionKind::KeyPress => "key-press",
         proto::ActionKind::Unspecified => "unspecified",
     }
 }

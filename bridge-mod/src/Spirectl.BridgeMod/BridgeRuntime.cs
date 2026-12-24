@@ -301,6 +301,10 @@ public sealed class BridgeRuntime : IDisposable
             Run: null);
     }
 
+    /// <summary>Releases whatever injected input is still held; transports call it when they stop.</summary>
+    public void CancelInjectedInput()
+        => (ActionHandler as Spirectl.Sts2.Embedding.IInjectedInputControlSource)?.CancelInjectedInput();
+
     public ActionExecutionResult ExecuteAction(SemanticActionRequest request)
     {
         return ActionHandler.Execute(request);

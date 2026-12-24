@@ -1,5 +1,6 @@
 using Godot;
 using MegaCrit.Sts2.Core.Runs;
+using Spirectl.Sts2.Core.Actions;
 using Spirectl.Sts2.Core.Logging;
 using Spirectl.Sts2.Core.Protocol;
 using Spirectl.Sts2.Core.SceneInspection;
@@ -27,14 +28,32 @@ public sealed class Sts2RuntimeSceneProvider : IRuntimeSceneProvider
 
     private readonly Sts2ScreenLocator _screenLocator;
     private readonly ILogStream _logStream;
+    private readonly InjectedDrag _drag;
 
-    public Sts2RuntimeSceneProvider(
+    internal Sts2RuntimeSceneProvider(
         Sts2ScreenLocator screenLocator,
-        ILogStream logStream)
+        ILogStream logStream,
+        InjectedDrag drag)
     {
         _screenLocator = screenLocator;
         _logStream = logStream;
+        _drag = drag;
     }
+
+    // Stand-ins for the parts of hover and unhover that read the game, scroll it and move the pointer, so tests
+    // can run both requests without a game. Null outside tests.
+    internal Func<RuntimeSceneControlHoverRequestSnapshot, RuntimeSceneControlHoverResult>? HoverForTests { get; init; }
+
+    internal Func<RuntimeSceneControlUnhoverRequestSnapshot, RuntimeSceneControlUnhoverResult>? UnhoverForTests { get; init; }
+
+    internal Func<string, RuntimeSceneHoverScrollSnapshot?>? ScrollForTests { get; init; }
+
+    // Game thread only, like the drag itself.
+    private string? DragRefusal => _drag.Refusal(SemanticActionKind.HoverElement)?.Error?.Message;
+
+    private static RuntimeSceneControlHoverResult HoverRefused(string message)
+        => RuntimeSceneControlHoverResult.Failure(
+            DataSourceKind.Live, provisional: false, RuntimeSceneFailureCode.NotEnabled, message, []);
 
     public RuntimeSceneTreeResult GetTree(RuntimeSceneQuery request)
     {
@@ -109,25 +128,34 @@ public sealed class Sts2RuntimeSceneProvider : IRuntimeSceneProvider
             // applies a new offset by queueing a child sort, so the child's rect is still the old one
             // for the rest of the frame that moved it. Each pass therefore scrolls at most one
             // container and then yields, and the next pass re-measures.
-            IReadOnlyList<RuntimeSceneHoverScrollSnapshot> scrolled = request.EnsureVisible
-                ? RunEnsureVisiblePasses(request.NodePath)
-                : [];
-
-            return Sts2MainThreadDispatcher.Invoke(() => HoverControlOnMainThread(
-                request,
-                scrolled,
-                (path, position) =>
+            IReadOnlyList<RuntimeSceneHoverScrollSnapshot> scrolled = [];
+            if (request.EnsureVisible)
+            {
+                (scrolled, var busy) = RunEnsureVisiblePasses(request.NodePath);
+                if (busy is not null)
                 {
-                    if (!string.IsNullOrWhiteSpace(path))
-                    {
-                        resolvedNodePath = path;
-                    }
+                    return HoverRefused(busy);
+                }
+            }
 
-                    if (position is not null)
+            // Checked in the same game-thread call that moves the pointer, so no drag can start in between.
+            return Sts2MainThreadDispatcher.Invoke(() => DragRefusal is { } dragging
+                ? HoverRefused(dragging)
+                : HoverForTests?.Invoke(request) ?? HoverControlOnMainThread(
+                    request,
+                    scrolled,
+                    (path, position) =>
                     {
-                        hoverPosition = position;
-                    }
-                }));
+                        if (!string.IsNullOrWhiteSpace(path))
+                        {
+                            resolvedNodePath = path;
+                        }
+
+                        if (position is not null)
+                        {
+                            hoverPosition = position;
+                        }
+                    }));
         }
         catch (Exception ex)
         {
@@ -145,7 +173,10 @@ public sealed class Sts2RuntimeSceneProvider : IRuntimeSceneProvider
     {
         try
         {
-            return Sts2MainThreadDispatcher.Invoke(() => UnhoverControlOnMainThread(request));
+            return Sts2MainThreadDispatcher.Invoke(() => DragRefusal is { } dragging
+                ? RuntimeSceneControlUnhoverResult.Failure(
+                    DataSourceKind.Live, provisional: false, RuntimeSceneFailureCode.NotEnabled, dragging, [])
+                : UnhoverForTests?.Invoke(request) ?? UnhoverControlOnMainThread(request));
         }
         catch (Exception ex)
         {
@@ -591,12 +622,24 @@ public sealed class Sts2RuntimeSceneProvider : IRuntimeSceneProvider
         return null;
     }
 
-    private static IReadOnlyList<RuntimeSceneHoverScrollSnapshot> RunEnsureVisiblePasses(string requestedNodePath)
+    // A drag can start between two passes, so each one checks in the game-thread call that would scroll.
+    private (IReadOnlyList<RuntimeSceneHoverScrollSnapshot> Scrolled, string? Refusal) RunEnsureVisiblePasses(
+        string requestedNodePath)
     {
         var scrolled = new List<RuntimeSceneHoverScrollSnapshot>();
         for (var pass = 0; pass < EnsureVisibleMaxPasses; pass++)
         {
-            var step = Sts2MainThreadDispatcher.Invoke(() => EnsureVisibleOnMainThread(requestedNodePath));
+            var (step, refusal) = Sts2MainThreadDispatcher.Invoke(
+                () => DragRefusal is { } dragging
+                    ? ((RuntimeSceneHoverScrollSnapshot?)null, dragging)
+                    : (ScrollForTests is { } scroll
+                        ? scroll(requestedNodePath)
+                        : EnsureVisibleOnMainThread(requestedNodePath), (string?)null));
+            if (refusal is not null)
+            {
+                return (scrolled, refusal);
+            }
+
             if (step is null)
             {
                 break;
@@ -609,7 +652,7 @@ public sealed class Sts2RuntimeSceneProvider : IRuntimeSceneProvider
             Thread.Sleep(EnsureVisibleSettleMs);
         }
 
-        return scrolled;
+        return (scrolled, null);
     }
 
     // Every rectangle the target has to survive to be reachable by a click: each ancestor that

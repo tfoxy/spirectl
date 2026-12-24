@@ -53,7 +53,7 @@ public static class Sts2BridgeRuntimeFactory
             }
 
             var fixtureLoader = new Sts2FixtureLoader(shared.ScreenLocator, logStream, shared.SelectedCardViewState);
-            var runtimeSceneProvider = new Sts2RuntimeSceneProvider(shared.ScreenLocator, logStream);
+            var runtimeSceneProvider = new Sts2RuntimeSceneProvider(shared.ScreenLocator, logStream, shared.ActionHandler.Drag);
 
             // The live incremental scene-delta watcher powers the high-frequency "mirror".
             var console = new Sts2ConsoleCommandExecutor(logStream);

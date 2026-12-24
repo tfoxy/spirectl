@@ -1,0 +1,34 @@
+[
+  {
+    "error": {
+      "action": "mouse-move",
+      "code": "bridge_action_unsupported",
+      "command": "act mouse move",
+      "message": "The installed bridge does not support the mouse-move action. Reinstall it with `sts2 game install-bridge` and restart the game."
+    }
+  },
+  {
+    "error": {
+      "action": "mouse-drag",
+      "code": "bridge_action_unsupported",
+      "command": "act mouse drag",
+      "message": "The installed bridge does not support the mouse-drag action. Reinstall it with `sts2 game install-bridge` and restart the game."
+    }
+  },
+  {
+    "error": {
+      "action": "mouse-wheel",
+      "code": "bridge_action_unsupported",
+      "command": "act mouse wheel",
+      "message": "The installed bridge does not support the mouse-wheel action. Reinstall it with `sts2 game install-bridge` and restart the game."
+    }
+  },
+  {
+    "error": {
+      "action": "key-press",
+      "code": "bridge_action_unsupported",
+      "command": "act key",
+      "message": "The installed bridge does not support the key-press action. Reinstall it with `sts2 game install-bridge` and restart the game."
+    }
+  }
+]

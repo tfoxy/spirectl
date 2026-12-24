@@ -127,6 +127,12 @@ public enum SemanticActionKind
     DismissModal,
     Tutorials,
     AutoSlay,
+    // Raw operator input from the standalone bridge. Separate from the embedder's HoverElement/KeyInput kinds so
+    // their handling does not change. Appended at the end: the wire `kind` code equals the enum ordinal.
+    MouseMove,
+    MouseDrag,
+    MouseWheel,
+    KeyPress,
 }
 
 public enum MouseCoordinateSpaceKind

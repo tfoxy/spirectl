@@ -31,6 +31,7 @@ public sealed partial class Sts2ActionHandler : IActionHandler, Spirectl.Sts2.Em
     private readonly Sts2ScreenLocator _screenLocator;
     private readonly ILogStream _logStream;
     private readonly Sts2SelectedCardViewState _selectedCardViewState;
+    private readonly InjectedDrag _drag = new();
 
     public Sts2ActionHandler(
         Sts2ScreenLocator screenLocator,
@@ -42,6 +43,9 @@ public sealed partial class Sts2ActionHandler : IActionHandler, Spirectl.Sts2.Em
         _selectedCardViewState = selectedCardViewState ?? new Sts2SelectedCardViewState();
     }
 
+    // Implemented by the profile that has actions spanning several frames.
+    partial void ExecuteAcrossFrames(SemanticActionRequest request, ref ActionExecutionResult? result);
+
     public ActionExecutionResult Execute(SemanticActionRequest request)
     {
         // Before any dispatch, so an action that is not a pointer action refuses the pointer marks as well.
@@ -49,6 +53,13 @@ public sealed partial class Sts2ActionHandler : IActionHandler, Spirectl.Sts2.Em
                 request.MousePressed, out _, out var refusal))
         {
             return refusal!;
+        }
+
+        ActionExecutionResult? acrossFrames = null;
+        ExecuteAcrossFrames(request, ref acrossFrames);
+        if (acrossFrames is not null)
+        {
+            return acrossFrames;
         }
 
         // A synchronous in-process caller already on the game thread must receive the press

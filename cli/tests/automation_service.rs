@@ -779,6 +779,46 @@ fn service_rejects_test_run_on_tool_call_endpoint() {
 }
 
 #[test]
+fn service_act_tool_refuses_raw_input_even_in_dangerous_mode() {
+    let token = "local-dev-token";
+    let (mut child, startup) = spawn_service(&[
+        "--mode",
+        "dangerous",
+        "--json",
+        "service",
+        "serve",
+        "--listen",
+        "127.0.0.1:0",
+        "--auth-token",
+        token,
+    ]);
+
+    let base_url = startup["baseUrl"].as_str().expect("baseUrl");
+    for kind in [
+        "mouse-click",
+        "mouse-move",
+        "mouse-drag",
+        "mouse-wheel",
+        "key-press",
+    ] {
+        let response = json_request(
+            reqwest::Method::POST,
+            &format!("{base_url}/v0/tools/call"),
+            token,
+            Some(json!({ "name": "act", "arguments": { "kind": kind } })),
+        );
+        assert_eq!(response.status(), 400, "{kind}");
+        let payload: Value = response.json().expect("error json");
+        assert_eq!(
+            payload["error"]["message"],
+            format!("Invalid act.kind '{kind}'.")
+        );
+    }
+
+    stop_service(&mut child);
+}
+
+#[test]
 fn service_tool_call_failures_preserve_the_cli_error_envelope() {
     let token = "local-dev-token";
     let (mut child, startup) = spawn_service(&[

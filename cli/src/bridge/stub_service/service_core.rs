@@ -283,6 +283,7 @@ impl StubBridgeService {
                     action_parameter("coordinateSpace", "string", false, "canvas (default) or window; screenshot pixels use window."),
                 ],
             ));
+            supported_actions.extend(operator_input_descriptors());
         }
 
         proto::HandshakeResult {
@@ -376,4 +377,104 @@ impl StubBridgeService {
             })),
         }
     }
+}
+
+/// The raw input verbs added beside `mouse-click`, as the live bridge's catalog describes them.
+fn operator_input_descriptors() -> [proto::ActionDescriptor; 4] {
+    let descriptor = |id, kind, summary, example, parameters| {
+        action_descriptor(
+            id,
+            kind,
+            summary,
+            example,
+            true,
+            proto::ActionStatus::Implemented,
+            parameters,
+        )
+    };
+    let x = || action_parameter("x", "integer", true, "X coordinate in the selected space.");
+    let y = || action_parameter("y", "integer", true, "Y coordinate in the selected space.");
+    let space = || {
+        action_parameter(
+            "coordinateSpace",
+            "string",
+            false,
+            "canvas (default) or window.",
+        )
+    };
+    [
+        descriptor(
+            "mouse-move",
+            proto::ActionKind::MouseMove,
+            "Operator-only raw pointer move.",
+            "sts2 --mode dangerous act mouse move --x 100 --y 200",
+            vec![x(), y(), space()],
+        ),
+        descriptor(
+            "mouse-drag",
+            proto::ActionKind::MouseDrag,
+            "Operator-only raw drag, completed and released by the bridge.",
+            "sts2 --mode dangerous act mouse drag --from 100,200 --to 100,50",
+            vec![
+                action_parameter(
+                    "from",
+                    "string",
+                    true,
+                    "Start point x,y in the selected space.",
+                ),
+                action_parameter("to", "string", true, "End point x,y in the selected space."),
+                action_parameter(
+                    "button",
+                    "string",
+                    false,
+                    "left (default), right, or middle.",
+                ),
+                action_parameter(
+                    "steps",
+                    "integer",
+                    false,
+                    "Most motion events, 1..120. Defaults to 20.",
+                ),
+                action_parameter(
+                    "durationMs",
+                    "integer",
+                    false,
+                    "0..10000. Defaults to 300.",
+                ),
+                space(),
+            ],
+        ),
+        descriptor(
+            "mouse-wheel",
+            proto::ActionKind::MouseWheel,
+            "Operator-only raw wheel notches at a point.",
+            "sts2 --mode dangerous act mouse wheel --x 100 --y 200 --delta -3",
+            vec![
+                x(),
+                y(),
+                action_parameter(
+                    "delta",
+                    "integer",
+                    true,
+                    "1..20 notches in magnitude; negative is up.",
+                ),
+                space(),
+            ],
+        ),
+        descriptor(
+            "key-press",
+            proto::ActionKind::KeyPress,
+            "Operator-only raw key press and release.",
+            "sts2 --mode dangerous act key Escape",
+            vec![
+                action_parameter(
+                    "key",
+                    "string",
+                    true,
+                    "Browser KeyboardEvent.code, e.g. KeyE, Digit1 or Escape.",
+                ),
+                action_parameter("modifiers", "string", false, "ctrl, shift, alt, meta."),
+            ],
+        ),
+    ]
 }

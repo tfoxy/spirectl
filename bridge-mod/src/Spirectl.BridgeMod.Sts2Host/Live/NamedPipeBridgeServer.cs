@@ -29,6 +29,7 @@ public sealed class NamedPipeBridgeServer(BridgeRuntime runtime, HostedBridgeHos
     public async ValueTask DisposeAsync()
     {
         _lifetime?.Cancel();
+        HostedBridgeServerFactory.CancelInjectedInput(_runtime);
 
         if (_acceptLoop is not null)
         {

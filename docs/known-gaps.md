@@ -33,6 +33,8 @@ Each entry is marked **limitation** (may change) or **non-goal** (deliberately o
 - **Limitation:** selection affordances that are not game models, such as `RANDOM_CHARACTER`, cannot be looked up by
   id outside the lobby. `models characters` is the real game-data catalog; RANDOM is exposed through lobby `state`
   and the select-character action.
+- **Limitation:** raw input has no separate button or key down and up verbs: every CLI action opens its own
+  connection, so no client could own a held button. `act mouse drag` is the one held gesture.
 - **Non-goal:** raw scene-tree internals in default `state`. Gaps in typed fields are reported as structured
   notices; raw internals stay under `dev scene tree|node|children`.
 - **Non-goal:** `dev console` as a semantic action. Its output is limited to the command's result message, it never
@@ -105,7 +107,8 @@ Each entry is marked **limitation** (may change) or **non-goal** (deliberately o
 
 ## AI and MCP
 
-- **Non-goal:** dangerous raw input as AI tools. `act mouse click` is for operators only.
+- **Non-goal:** dangerous raw input as AI tools. `act mouse click|move|drag|wheel` and `act key` are operator-only:
+  no AI or MCP tool, no `act` tool kind and no `state actions` entry.
 - **Non-goal:** hosted debugger dashboards, accounts, durable debugger history, managed TLS or multi-tenant policy for
   MCP. The debugger event stream is an in-memory, loss-detectable transcript; network MCP is operator-configured, with
   stdio as the default.

@@ -703,6 +703,10 @@ public sealed partial class BridgeRuntimeProtocolAdapter
             SemanticActionKind.DrawMapStroke => Spirectl.Proto.V0.ActionKind.DrawMapStroke,
             SemanticActionKind.ClearMapDrawings => Spirectl.Proto.V0.ActionKind.ClearMapDrawings,
             SemanticActionKind.Heal => Spirectl.Proto.V0.ActionKind.Heal,
+            SemanticActionKind.MouseMove => Spirectl.Proto.V0.ActionKind.MouseMove,
+            SemanticActionKind.MouseDrag => Spirectl.Proto.V0.ActionKind.MouseDrag,
+            SemanticActionKind.MouseWheel => Spirectl.Proto.V0.ActionKind.MouseWheel,
+            SemanticActionKind.KeyPress => Spirectl.Proto.V0.ActionKind.KeyPress,
             _ => Spirectl.Proto.V0.ActionKind.Unspecified,
         };
     }

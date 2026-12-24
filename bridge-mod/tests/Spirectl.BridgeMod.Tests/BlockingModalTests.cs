@@ -12,7 +12,8 @@ public sealed class BlockingModalTests
         Assert.Equal(75, (int)SemanticActionKind.DismissModal);
         Assert.Equal(76, (int)SemanticActionKind.Tutorials);
         Assert.Equal(77, (int)SemanticActionKind.AutoSlay);
-        Assert.Equal(SemanticActionKind.AutoSlay, Enum.GetValues<SemanticActionKind>()[^1]);
+        Assert.Equal(78, (int)SemanticActionKind.MouseMove);
+        Assert.Equal(SemanticActionKind.KeyPress, Enum.GetValues<SemanticActionKind>()[^1]);
     }
 
     [Fact]
@@ -92,7 +93,8 @@ public sealed class BlockingModalTests
             Sts2BlockingModalResolver.Precheck(SemanticActionKind.SelectMapNode, modal)!.Error!.Code);
         foreach (var kind in new[] { SemanticActionKind.DismissModal, SemanticActionKind.MouseClick,
             SemanticActionKind.HoverElement, SemanticActionKind.KeyInput, SemanticActionKind.ControllerInput,
-            SemanticActionKind.DisconnectClient, SemanticActionKind.SetClientName })
+            SemanticActionKind.DisconnectClient, SemanticActionKind.SetClientName, SemanticActionKind.MouseMove,
+            SemanticActionKind.MouseDrag, SemanticActionKind.MouseWheel, SemanticActionKind.KeyPress })
         {
             Assert.Null(Sts2BlockingModalResolver.Precheck(kind, modal));
         }

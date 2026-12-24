@@ -3,12 +3,13 @@ use super::{
     enum_action_kind, handshake_request,
 };
 use crate::{
-    ActSubcommand, ConsoleArgs, DevHealArgs, InspectActionsArgs, Mode, MouseButtonArg,
-    MouseClickArgs, MouseCoordinateSpaceArg, MouseSubcommand, PerspectiveScopeArg, TestCommand,
-    TestSubcommand, TransportKind, bridge_client, bridge_error_payload, console_command_json,
-    default_ipc_path, default_pipe_name, inspect_actions_environment_blocked_json,
-    inspect_actions_json, inspect_actions_static_json, inspect_actions_unavailable_json,
-    live_bridge,
+    ActSubcommand, ConsoleArgs, DevHealArgs, InspectActionsArgs, KeyArgs, KeyModifierArg, Mode,
+    MouseButtonArg, MouseClickArgs, MouseCoordinateSpaceArg, MouseDragArgs, MouseMoveArgs,
+    MouseSubcommand, MouseWheelArgs, PerspectiveScopeArg, TestCommand, TestSubcommand,
+    TransportKind, bridge_client, bridge_error_payload, console_command_json,
+    context_with_transport_rpc_timeout, default_ipc_path, default_pipe_name,
+    inspect_actions_environment_blocked_json, inspect_actions_json, inspect_actions_static_json,
+    inspect_actions_unavailable_json, live_bridge,
 };
 use crate::{AppContext, AppError, RenderedCommand, bridge, test_runner};
 use serde_json::{Value, json};
@@ -139,7 +140,6 @@ pub(crate) fn execute_action_json(
     command: ActSubcommand,
     context: AppContext<'_>,
 ) -> Result<Value, AppError> {
-    let client = bridge_client(context);
     let perspective = action_perspective_selector(&command);
     let request = match command {
         ActSubcommand::PlayCard(args) => bridge::proto::ActionRequest {
@@ -234,24 +234,13 @@ pub(crate) fn execute_action_json(
             )),
             ..Default::default()
         },
-        ActSubcommand::Mouse(mouse) => match mouse.command {
-            MouseSubcommand::Click(args) => {
-                ensure_mode(
-                    context.mode,
-                    Mode::Dangerous,
-                    "act mouse click",
-                    "act mouse click dispatches dangerous raw input and requires --mode dangerous.",
-                )?;
-                bridge::proto::ActionRequest {
-                    request_id: "cli-mouse-click".to_string(),
-                    perspective: None,
-                    action: Some(bridge::proto::action_request::Action::MouseClick(
-                        mouse_click_action(args),
-                    )),
-                    ..Default::default()
-                }
-            }
-        },
+        ActSubcommand::Mouse(mouse) => mouse_request(mouse.command, context.mode)?,
+        ActSubcommand::Key(args) => raw_input_request(
+            context.mode,
+            "act key",
+            "cli-key-press",
+            bridge::proto::action_request::Action::KeyPress(key_press_action(args)),
+        )?,
         ActSubcommand::SelectMapNode(args) => bridge::proto::ActionRequest {
             request_id: "cli-select-map-node".to_string(),
             perspective,
@@ -745,8 +734,109 @@ pub(crate) fn execute_action_json(
         },
     };
 
-    let response = client.execute_action(request).map_err(AppError::bridge)?;
+    let added_input = added_input_action(request.action.as_ref());
+    let response = action_client(context, request.action.as_ref())
+        .execute_action(request)
+        .map_err(|error| match added_input {
+            Some((command, action)) if is_unknown_action(&error) => {
+                AppError::bridge_action_unsupported(command, action)
+            }
+            _ => AppError::bridge(error),
+        })?;
     Ok(action_response_json(response))
+}
+
+fn mouse_request(
+    command: MouseSubcommand,
+    mode: Mode,
+) -> Result<bridge::proto::ActionRequest, AppError> {
+    use bridge::proto::action_request::Action;
+    let (command, request_id, action) = match command {
+        MouseSubcommand::Click(args) => (
+            "act mouse click",
+            "cli-mouse-click",
+            Action::MouseClick(mouse_click_action(args)),
+        ),
+        MouseSubcommand::Move(args) => (
+            "act mouse move",
+            "cli-mouse-move",
+            Action::MouseMove(mouse_move_action(args)),
+        ),
+        MouseSubcommand::Drag(args) => (
+            "act mouse drag",
+            "cli-mouse-drag",
+            Action::MouseDrag(mouse_drag_action(args)),
+        ),
+        MouseSubcommand::Wheel(args) => (
+            "act mouse wheel",
+            "cli-mouse-wheel",
+            Action::MouseWheel(mouse_wheel_action(args)),
+        ),
+    };
+    raw_input_request(mode, command, request_id, action)
+}
+
+/// The one gate for raw input: nothing is sent unless the CLI is in dangerous mode.
+fn raw_input_request(
+    mode: Mode,
+    command: &str,
+    request_id: &str,
+    action: bridge::proto::action_request::Action,
+) -> Result<bridge::proto::ActionRequest, AppError> {
+    ensure_mode(
+        mode,
+        Mode::Dangerous,
+        command,
+        &format!("{command} dispatches dangerous raw input and requires --mode dangerous."),
+    )?;
+    Ok(bridge::proto::ActionRequest {
+        request_id: request_id.to_string(),
+        perspective: None,
+        action: Some(action),
+        ..Default::default()
+    })
+}
+
+// Allowance for the bridge's frames around a drag, which are on top of its duration.
+const DRAG_OVERRUN_MS: u64 = 5_000;
+
+// The bridge answers a drag only after releasing it, so a configured RPC timeout is added on top.
+fn action_client(
+    context: AppContext<'_>,
+    action: Option<&bridge::proto::action_request::Action>,
+) -> bridge::RuntimeBridgeClient {
+    if let Some(bridge::proto::action_request::Action::MouseDrag(drag)) = action
+        && let Some(timeout_ms) = context.config.transport.rpc_timeout_ms
+    {
+        let covering = timeout_ms
+            .saturating_add(u64::from(drag.duration_ms.unwrap_or_default()))
+            .saturating_add(DRAG_OVERRUN_MS);
+        let scoped = context_with_transport_rpc_timeout(context, covering);
+        return bridge_client(scoped.as_app_context(context.json_output));
+    }
+    bridge_client(context)
+}
+
+fn added_input_action(
+    action: Option<&bridge::proto::action_request::Action>,
+) -> Option<(&'static str, &'static str)> {
+    use bridge::proto::action_request::Action;
+    match action? {
+        Action::MouseMove(_) => Some(("act mouse move", "mouse-move")),
+        Action::MouseDrag(_) => Some(("act mouse drag", "mouse-drag")),
+        Action::MouseWheel(_) => Some(("act mouse wheel", "mouse-wheel")),
+        Action::KeyPress(_) => Some(("act key", "key-press")),
+        _ => None,
+    }
+}
+
+// A bridge built before an action sees an empty payload and rejects the request as a whole.
+fn is_unknown_action(error: &bridge::proto::BridgeError) -> bool {
+    error.code == bridge::proto::BridgeErrorCode::InvalidAction as i32
+        && error
+            .details
+            .iter()
+            .any(|detail| detail.field == "action" && detail.value.is_empty())
 }
 
 fn action_response_json(response: bridge::proto::ActionResponse) -> Value {
@@ -779,10 +869,63 @@ pub(crate) fn mouse_click_action(args: MouseClickArgs) -> bridge::proto::MouseCl
         x: args.x,
         y: args.y,
         button: proto_mouse_button(args.button) as i32,
-        coordinate_space: match args.space {
-            MouseCoordinateSpaceArg::Canvas => bridge::proto::MouseCoordinateSpace::Canvas,
-            MouseCoordinateSpaceArg::Window => bridge::proto::MouseCoordinateSpace::Window,
-        } as i32,
+        coordinate_space: proto_coordinate_space(args.space),
+    }
+}
+
+pub(crate) fn mouse_move_action(args: MouseMoveArgs) -> bridge::proto::MouseMoveAction {
+    bridge::proto::MouseMoveAction {
+        x: args.x,
+        y: args.y,
+        coordinate_space: proto_coordinate_space(args.space),
+    }
+}
+
+pub(crate) fn mouse_drag_action(args: MouseDragArgs) -> bridge::proto::MouseDragAction {
+    bridge::proto::MouseDragAction {
+        from_x: args.from.x,
+        from_y: args.from.y,
+        to_x: args.to.x,
+        to_y: args.to.y,
+        button: proto_mouse_button(args.button) as i32,
+        coordinate_space: proto_coordinate_space(args.space),
+        steps: Some(args.steps),
+        duration_ms: Some(args.duration_ms),
+    }
+}
+
+pub(crate) fn mouse_wheel_action(args: MouseWheelArgs) -> bridge::proto::MouseWheelAction {
+    bridge::proto::MouseWheelAction {
+        x: args.x,
+        y: args.y,
+        delta: args.delta,
+        coordinate_space: proto_coordinate_space(args.space),
+    }
+}
+
+pub(crate) fn key_press_action(args: KeyArgs) -> bridge::proto::KeyPressAction {
+    bridge::proto::KeyPressAction {
+        key: args.key,
+        modifiers: args
+            .modifiers
+            .into_iter()
+            .map(|modifier| {
+                match modifier {
+                    KeyModifierArg::Ctrl => "ctrl",
+                    KeyModifierArg::Shift => "shift",
+                    KeyModifierArg::Alt => "alt",
+                    KeyModifierArg::Meta => "meta",
+                }
+                .to_string()
+            })
+            .collect(),
+    }
+}
+
+fn proto_coordinate_space(space: MouseCoordinateSpaceArg) -> i32 {
+    match space {
+        MouseCoordinateSpaceArg::Canvas => bridge::proto::MouseCoordinateSpace::Canvas as i32,
+        MouseCoordinateSpaceArg::Window => bridge::proto::MouseCoordinateSpace::Window as i32,
     }
 }
 
@@ -804,7 +947,7 @@ pub(crate) fn action_player_id(command: &ActSubcommand) -> Option<&str> {
         ActSubcommand::Choose(args) => args.player_id.as_deref(),
         ActSubcommand::ConfirmSelection(args) => args.player_id.as_deref(),
         ActSubcommand::CancelSelection(args) => args.player_id.as_deref(),
-        ActSubcommand::Mouse(_) => None,
+        ActSubcommand::Mouse(_) | ActSubcommand::Key(_) => None,
         ActSubcommand::UsePotion(args) => args.player_id.as_deref(),
         ActSubcommand::OpenPotionPopup(args) => args.player_id.as_deref(),
         ActSubcommand::StartPotionTargeting(args) => args.player_id.as_deref(),

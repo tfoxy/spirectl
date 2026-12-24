@@ -1,0 +1,34 @@
+[
+  {
+    "accepted": true,
+    "actionInstanceId": "action:mouse-move:cli-mouse-move",
+    "kind": "mouse-move",
+    "message": "Injected mock raw pointer move.",
+    "provisional": true,
+    "requestId": "cli-mouse-move"
+  },
+  {
+    "accepted": true,
+    "actionInstanceId": "action:mouse-drag:cli-mouse-drag",
+    "kind": "mouse-drag",
+    "message": "Injected mock raw drag.",
+    "provisional": true,
+    "requestId": "cli-mouse-drag"
+  },
+  {
+    "accepted": true,
+    "actionInstanceId": "action:mouse-wheel:cli-mouse-wheel",
+    "kind": "mouse-wheel",
+    "message": "Injected mock raw wheel.",
+    "provisional": true,
+    "requestId": "cli-mouse-wheel"
+  },
+  {
+    "accepted": true,
+    "actionInstanceId": "action:key-press:cli-key-press",
+    "kind": "key-press",
+    "message": "Injected mock raw key press.",
+    "provisional": true,
+    "requestId": "cli-key-press"
+  }
+]

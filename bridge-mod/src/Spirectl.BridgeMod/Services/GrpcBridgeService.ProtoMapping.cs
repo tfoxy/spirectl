@@ -499,6 +499,7 @@ public sealed partial class GrpcBridgeService
                 RuntimeSceneFailureCode.NotImplemented => BridgeErrorCode.NotImplemented,
                 RuntimeSceneFailureCode.InvalidNodePath => BridgeErrorCode.InvalidQueryFilter,
                 RuntimeSceneFailureCode.BridgeNotAttached => BridgeErrorCode.BridgeNotAttached,
+                RuntimeSceneFailureCode.NotEnabled => BridgeErrorCode.InvalidAction,
                 _ => BridgeErrorCode.RuntimeFailure,
             },
             Message = error.Message,
@@ -1708,6 +1709,10 @@ public sealed partial class GrpcBridgeService
             SemanticActionKind.SelectHandCard => Spirectl.Proto.V0.ActionKind.SelectHandCard,
             SemanticActionKind.DeselectHandCard => Spirectl.Proto.V0.ActionKind.DeselectHandCard,
             SemanticActionKind.ConfirmHandSelection => Spirectl.Proto.V0.ActionKind.ConfirmHandSelection,
+            SemanticActionKind.MouseMove => Spirectl.Proto.V0.ActionKind.MouseMove,
+            SemanticActionKind.MouseDrag => Spirectl.Proto.V0.ActionKind.MouseDrag,
+            SemanticActionKind.MouseWheel => Spirectl.Proto.V0.ActionKind.MouseWheel,
+            SemanticActionKind.KeyPress => Spirectl.Proto.V0.ActionKind.KeyPress,
             _ => Spirectl.Proto.V0.ActionKind.Unspecified,
         };
     }

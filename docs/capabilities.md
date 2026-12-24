@@ -51,8 +51,9 @@ What `spirectl` can do today, grouped by area. Each line points at the doc with 
   options, Crystal Sphere controls, staged card-grid confirm/cancel, and lobby ready / character selection. The full
   list, with argument schemas and failure reason codes, is `sts2 --json inspect actions`.
 - `sts2 act choose` is an explicit fallback for generic, modded or unmodeled visible controls.
-- Raw viewport clicks exist only in dangerous mode (`sts2 --mode dangerous act mouse click`) and stay out of the AI
-  catalog.
+- Raw mouse and key input (`act mouse click|move|drag|wheel`, `act key`) is operator-only: it exists only in
+  dangerous mode and stays out of `state actions` and the AI catalog. See
+  [raw operator input](cli.md#raw-operator-input).
 
 ## Dev automation and debugging
 

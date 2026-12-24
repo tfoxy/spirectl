@@ -1,0 +1,73 @@
+## act mouse
+Usage: mouse <COMMAND>
+
+Commands:
+  click  Dangerous raw input: click at a point
+  move   Dangerous raw input: move the pointer
+  drag   Dangerous raw input: press, drag and release in one request
+  wheel  Dangerous raw input: turn the wheel at a point
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+## act mouse click
+Dangerous raw input: click at a point
+
+Usage: click [OPTIONS] --x <X> --y <Y>
+
+Options:
+      --x <X>            
+      --y <Y>            
+      --button <BUTTON>  [default: left] [possible values: left, right, middle]
+      --space <SPACE>    Coordinate space: canvas by default; use window for screenshot pixels [default: canvas] [possible values: canvas, window]
+  -h, --help             Print help
+
+## act mouse move
+Dangerous raw input: move the pointer
+
+Usage: move [OPTIONS] --x <X> --y <Y>
+
+Options:
+      --x <X>          
+      --y <Y>          
+      --space <SPACE>  Coordinate space: canvas by default; use window for screenshot pixels [default: canvas] [possible values: canvas, window]
+  -h, --help           Print help
+
+## act mouse drag
+Dangerous raw input: press, drag and release in one request
+
+Usage: drag [OPTIONS] --from <X,Y> --to <X,Y>
+
+Options:
+      --from <X,Y>                 Where the button goes down, as x,y
+      --to <X,Y>                   Where the button is released, as x,y
+      --steps <STEPS>              Most motion events between press and release (1 to 120) [default: 20]
+      --duration-ms <DURATION_MS>  How long the drag takes (at most 10000) [default: 300]
+      --button <BUTTON>            [default: left] [possible values: left, right, middle]
+      --space <SPACE>              Coordinate space: canvas by default; use window for screenshot pixels [default: canvas] [possible values: canvas, window]
+  -h, --help                       Print help
+
+## act mouse wheel
+Dangerous raw input: turn the wheel at a point
+
+Usage: wheel [OPTIONS] --x <X> --y <Y> --delta <DELTA>
+
+Options:
+      --x <X>          
+      --y <Y>          
+      --delta <DELTA>  Wheel notches, 1 to 20 in either direction; negative is up
+      --space <SPACE>  Coordinate space: canvas by default; use window for screenshot pixels [default: canvas] [possible values: canvas, window]
+  -h, --help           Print help
+
+## act key
+Dangerous raw input: press and release a key
+
+Usage: key [OPTIONS] <KEY>
+
+Arguments:
+  <KEY>  Browser KeyboardEvent.code, e.g. KeyE, Digit1, Escape or ArrowDown
+
+Options:
+      --modifiers <MODIFIERS>  Modifiers held with the key, comma separated [possible values: ctrl, shift, alt, meta]
+  -h, --help                   Print help

@@ -11,5 +11,8 @@ mod config_resolve_snapshots;
 mod inspect_snapshots;
 #[path = "cli_snapshots/lifecycle_dev_snapshots.rs"]
 mod lifecycle_dev_snapshots;
+#[cfg(unix)]
+#[path = "cli_snapshots/raw_input_snapshots.rs"]
+mod raw_input_snapshots;
 #[path = "cli_snapshots/state_snapshots.rs"]
 mod state_snapshots;

@@ -344,8 +344,10 @@ public sealed partial class GrpcBridgeServiceTests
 
         Assert.NotNull(result.Success);
         var supportedActions = result.Success.SupportedActions.ToDictionary(action => action.Id);
-        Assert.Equal(55, supportedActions.Count);
+        Assert.Equal(59, supportedActions.Count);
         Assert.True(supportedActions.ContainsKey("mouse-click"));
+        Assert.All(new[] { "mouse-move", "mouse-drag", "mouse-wheel", "key-press" },
+            id => Assert.Contains(id, supportedActions.Keys));
         Assert.True(supportedActions.ContainsKey("view-draw-pile"));
         Assert.True(supportedActions.ContainsKey("ready"));
         Assert.True(supportedActions.ContainsKey("select-character"));

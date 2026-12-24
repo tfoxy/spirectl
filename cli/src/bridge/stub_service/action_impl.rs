@@ -1,3 +1,32 @@
+fn raw_input_response(
+    request_id: &str,
+    kind: proto::ActionKind,
+    message: &str,
+) -> proto::ActionResponse {
+    action_response_with_provisional(request_id, kind, message, true)
+}
+
+/// Like the live bridge, the stub refuses a raw point with a negative coordinate.
+fn raw_pointer_response(
+    request_id: &str,
+    kind: proto::ActionKind,
+    message: &str,
+    coordinates: &[(&str, i32)],
+) -> Result<proto::ActionResponse, proto::BridgeError> {
+    match coordinates.iter().find(|(_, value)| *value < 0) {
+        Some((field, value)) => Err(error(
+            proto::BridgeErrorCode::InvalidAction,
+            "Raw pointer input requires non-negative canvas or window coordinates.",
+            &[detail(
+                field,
+                &value.to_string(),
+                "Use a coordinate of at least 0.",
+            )],
+        )),
+        None => Ok(raw_input_response(request_id, kind, message)),
+    }
+}
+
 impl StubBridgeService {
     pub fn execute_action(&self, request: proto::ActionRequest) -> proto::ActionResult {
         let scenario = self.active_scenario();
@@ -629,6 +658,34 @@ impl StubBridgeService {
                     Ok(response)
                 }
             }
+            Some(proto::action_request::Action::MouseMove(mouse_move)) => raw_pointer_response(
+                &request.request_id,
+                proto::ActionKind::MouseMove,
+                "Injected mock raw pointer move.",
+                &[("x", mouse_move.x), ("y", mouse_move.y)],
+            ),
+            Some(proto::action_request::Action::MouseDrag(drag)) => raw_pointer_response(
+                &request.request_id,
+                proto::ActionKind::MouseDrag,
+                "Injected mock raw drag.",
+                &[
+                    ("from_x", drag.from_x),
+                    ("from_y", drag.from_y),
+                    ("to_x", drag.to_x),
+                    ("to_y", drag.to_y),
+                ],
+            ),
+            Some(proto::action_request::Action::MouseWheel(wheel)) => raw_pointer_response(
+                &request.request_id,
+                proto::ActionKind::MouseWheel,
+                "Injected mock raw wheel.",
+                &[("x", wheel.x), ("y", wheel.y)],
+            ),
+            Some(proto::action_request::Action::KeyPress(_)) => Ok(raw_input_response(
+                &request.request_id,
+                proto::ActionKind::KeyPress,
+                "Injected mock raw key press.",
+            )),
             Some(proto::action_request::Action::EndTurn(_)) => {
                 if scenario == MockScenario::Combat {
                     Ok(action_response(

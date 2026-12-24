@@ -322,6 +322,8 @@ Runtime text diagnostics from `dev scene node --properties` include effective th
 
 `--ensure-visible` scrolls the target's ancestor scroll containers into range first, innermost outwards, one container per frame so each pass measures the moved rect rather than the stale one; every container it moved is reported in `visibility.scrolled` as `{nodePath, previousHorizontal, previousVertical, horizontal, vertical}`, and in `notes`. It mutates the game's own UI, which is why it is opt-in. `--allow-offscreen` restores the old behaviour for a caller that genuinely wants the unreachable coordinate; the response then carries a note saying the pointer landed on whatever else is painted there.
 
+`dev scene hover` and `dev scene unhover` are refused while an [`act mouse drag`](#raw-operator-input) holds the button, because either one would move the pointer under the drag.
+
 `state watch` is a CLI/automation wrapper over the current-state observation. Live IPC/TCP bridges that advertise `state-watch` use a reactive bridge stream by default; older bridges fall back to the polling loop, and `--watch-mode poll` keeps explicit compatibility behavior. `--poll-interval-ms` is the polling interval in poll mode and the minimum capture/coalescing interval in reactive mode. It is not CouchCoop, browser startup, route/session/retry semantics, a WebSocket envelope, the latest-state cache, a screenshot stream, logs, debugger events, raw scene-tree inspection, or a UI contract, and it never executes semantic actions. Embedded callers should use `GetCurrentState(CurrentStateRequest)` for direct current observation and treat `state screen` / `state actions` / `state watch` as derived CLI conveniences over the same observed state.
 
 ## Scenario And Recorded Fixture Restore
@@ -494,7 +496,7 @@ The exposed tool set is intentionally smaller than the full CLI:
 - `test_stress`
 
 The AI catalog still excludes lower-level or intentionally narrow surfaces such as `game install-bridge`, `completion`, `completion install`, `inspect commands`, `inspect examples`, `dev scene tree`, `dev scene node`, `dev scene children`, `dev scene set-visible`, shell deploy/restart, source-editing helpers, and arbitrary native mod hot reload.
-Dangerous raw-input fallbacks such as `act mouse click` also stay outside the standalone AI tool surface.
+Raw mouse and key input (`act mouse click|move|drag|wheel`, `act key`) is operator-only: it is not an AI or MCP tool, not an `act` tool kind, and never listed by `state actions`.
 
 `sts2-mcp` remains a thin stdio adapter over that catalog, and [mcp-migration](./mcp-migration.md) documents the downstream replacement path and safe-delete criteria for retiring vendored legacy MCP trees.
 
@@ -586,6 +588,7 @@ sts2 act toggle-map
 sts2 act toggle-deck
 sts2 act toggle-settings
 sts2 act end-turn
+sts2 act cancel-end-turn
 sts2 act ready
 sts2 act unready
 sts2 act select-character --character silent
@@ -606,7 +609,7 @@ These semantic actions route through the runtime bridge contract.
 - `select-event-option` / `open-event-shop` / `use-crystal-sphere-control` / `proceed-event`: executable for modeled visible event-room controls, including the Fake Merchant pre-open and Crystal Sphere slices
 - `toggle-map` / `toggle-deck` / `toggle-settings`: toggle the run top-bar map, deck, and settings surfaces using the game’s native top-bar controls
 - `view-draw-pile` / `view-discard-pile` / `view-exhaust-pile`: open the in-game combat card pile viewer (`NCardPileScreen`) for the local player by releasing the combat HUD pile button. The pile contents are already in `state` at `run.players[].combat.{draw,discard,exhaust}Pile.cards`; when the viewer is open, `run.view.capstone.cardPileView` reports `{ pileType, playerId }`. `view-exhaust-pile` is only surfaced when the exhaust pile is non-empty (the in-game button hides while empty)
-- `end-turn`: executable now for combat when the action is currently legal
+- `end-turn` / `cancel-end-turn`: executable for combat when the action is currently legal. For this client's own player, `act end-turn` and `act cancel-end-turn` submit the action to the game's networked queue, so every peer in co-op receives it. A successful result is provisional and means submitted, not applied: confirm through state.
 - `play-card`: executable in combat for currently legal hand cards, with `targetId` required when the chosen card surfaces legal targets
 - `use-potion`: executable in combat for currently usable potion ids from `state.combat.potions[]`, with `targetId` required when the chosen potion surfaces legal combat targets
 - `ready`: executable in multiplayer lobby screens when the local player can currently ready up
@@ -646,19 +649,70 @@ sts2 --json act toggle-deck
 sts2 --json act toggle-settings
 ```
 
-Dangerous raw fallback:
+### Raw operator input
+
+Raw mouse and key input does what a person does with a mouse and keyboard. It is for operators: every verb
+needs `--mode dangerous`, and without it the CLI refuses with `invalid_mode` before anything is sent.
+Use a semantic action where one exists.
 
 ```bash
 sts2 --mode dangerous act mouse click --x 100 --y 200
 sts2 --mode dangerous act mouse click --space window --x 640 --y 360 --button right
+sts2 --mode dangerous act mouse move --x 640 --y 360
+sts2 --mode dangerous act mouse drag --from 960,900 --to 960,400 --duration-ms 600
+sts2 --mode dangerous act mouse wheel --x 960 --y 540 --delta -3
+sts2 --mode dangerous act key Escape
+sts2 --mode dangerous act key KeyE --modifiers ctrl,shift
 ```
 
-- `mouse click`: dispatches raw input and bypasses semantic legality checks. The bridge accepts canvas
-  coordinates by default (`--space canvas`); `--space window` uses screenshot pixels directly. Screenshot metadata reports
-  window/canvas sizes, scale and letterbox offset at capture time. Mouse results report the selected space and
-  final window point as `coordinateSpace` and `windowPoint: {x, y}` in JSON. A cancelled or suppressed injection returns a structured runtime failure.
-- dangerous raw input is only advertised through `supportedActions` when the CLI runs in `--mode dangerous`
-- dangerous raw input is intentionally omitted from `availableActions` and `inspect ai-tools`
+All of them bypass semantic legality checks and blocking modals, act on the viewport (there is no
+`--player-id`), and answer with `provisional: true`: the input was injected, so confirm its effect through
+`state`.
+
+Coordinates are canvas pixels by default (`--space canvas`); `--space window` takes screenshot pixels
+directly (see [Screenshot Coordinate Space](#screenshot-coordinate-space)). Decimals are accepted and rounded
+to the nearest pixel. Negative coordinates are refused. A mouse verb whose injection is cancelled or suppressed
+returns a structured runtime failure.
+
+- `mouse click`: clicks a point with `--button left|right|middle` (default `left`). The result reports the
+  selected space and final window point as `coordinateSpace` and `windowPoint: {x, y}` in JSON.
+- `mouse move`: moves the pointer.
+- `mouse drag`: one request that the bridge runs to the end. It moves to `--from`, presses `--button`, moves
+  towards `--to`, and releases there after `--duration-ms` (0 to 10000, default 300). `--steps` (1 to 120,
+  default 20) is the most motion events sent on the way: slow frames skip points rather than stretch the
+  hold, and a 0 ms drag sends no intermediate points. A configured RPC timeout is extended to cover the drag.
+  There are no separate button-down and button-up verbs.
+- `mouse wheel`: turns the wheel at a point by `--delta` notches, 1 to 20 in either direction; negative is up.
+- `act key`: presses and releases one key, named by its browser `KeyboardEvent.code`: `KeyA`–`KeyZ`,
+  `Digit0`–`Digit9`, `Numpad0`–`Numpad9`, `F1`–`F12`, `Enter`, `NumpadEnter`, `Escape`, `Space`, `Tab`,
+  `Backspace`, `Delete`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`,
+  `PageDown`, `Minus` or `Equal`. `--modifiers ctrl,shift,alt,meta` marks them as held on the key event; no
+  separate modifier key press is sent.
+
+The bridge releases a drag's button however the drag ends: completion, failure, cancelled input, or the bridge
+stopping. A client that disconnects or is killed does not stop the drag; the bridge finishes it. While a drag
+runs, other pointer input (`click`, `move`, `drag`, `wheel`, `dev scene hover` and `unhover`) is refused.
+
+To play a card by dragging it, take both points from `dev scene hover`, whose `hoverPosition` is in canvas
+pixels. Find the card and enemy hitbox node paths with `sts2 --json dev scene tree`:
+
+```bash
+point() { sts2 --json dev scene hover --path "$1" | jq -r '.hoverPosition | "\(.x),\(.y)"'; }
+card=$(point "$CARD_NODE_PATH")
+enemy=$(point "$ENEMY_HITBOX_NODE_PATH")
+sts2 --mode dangerous --json act mouse drag --from "$card" --to "$enemy" --duration-ms 600
+sts2 --json state   # confirm that the card was played
+```
+
+A bridge installed before `move`, `drag`, `wheel` and `key` existed answers them with
+`bridge_action_unsupported` (exit code 3), naming the action: reinstall it with `sts2 game install-bridge` and
+restart the game.
+
+- raw input is only advertised through `supportedActions` when the CLI runs in `--mode dangerous`
+- raw input is intentionally omitted from `availableActions`, `state actions` and `inspect ai-tools`
+
+Other action notes:
+
 - event-room, treasure-room, shop, reward, rest-site, Crystal Sphere, card-selection, and map-flow compatibility IDs can still appear in `choices[]`, but current clients should read the typed family section and follow `preferredAction` before using fallback choose
 - staged `simple-card-selection` and `deck-card-selection` overlays use `select-card` for card picks plus `confirm-selection` / `cancel-selection` for follow-through; simple cancel clears staged picks, while deck confirm/cancel respects the preview screen flow before clearing staged picks outside preview
 - passive card detail overlays expose typed `cardOverlay` data while leaving the underlying screen choices authoritative; blocking card overlays take precedence and may expose validated close/back compatibility controls, while unsupported or partial overlays emit structured notices instead of raw scene-tree internals
@@ -795,6 +849,12 @@ token as `command` and all remaining tokens as `args`, including flag-like token
 `help --verbose`. The execution payload includes the canonical `line` joined with single spaces.
 Runtime console rejection exits nonzero with `console_command_rejected` while preserving the output.
 `achievement`, `cloud`, and `unlock` require `--mode dangerous`; other commands use normal mode.
+
+In a co-op run, a networked command is queued, so its output only says that it was enqueued. When the game
+offers candidates for the command's first argument and the argument matches none of them (ignoring case), the
+response also carries a `console-argument-unknown` notice that names the argument and up to five near
+matches. The command is still submitted, since candidate lists can be partial. Commands without candidates and
+numeric arguments add no notice.
 
 Discovery JSON shapes:
 
@@ -2618,7 +2678,8 @@ is null before sending another semantic action. Calls made synchronously on the 
 thread return immediately with `closed: false` to let the game continue processing.
 Omit `--button` only for a single-button modal;
 multiple buttons require a choice and errors list their ids. Stale modal/button ids fail
-with `stale_id`. Raw input (`mouse-click`, `hover-element`, `key-input`, `controller-input`) and host-session actions
+with `stale_id`. Raw input (`mouse-click`, `mouse-move`, `mouse-drag`, `mouse-wheel`, `key-press`, `hover-element`,
+`key-input`, `controller-input`) and host-session actions
 (`disconnect-client`, `set-client-name`) remain available.
 
 `dev tutorials` writes the active profile through the game's tutorial setting API and

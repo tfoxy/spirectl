@@ -2517,6 +2517,96 @@ transport:
     assert_eq!(config.game.assemblies_dir, None);
 }
 
+fn parse_act(args: &[&str]) -> Result<ActSubcommand, clap::Error> {
+    let cli = Cli::try_parse_from(["sts2", "act"].iter().chain(args))?;
+    let Commands::Act(command) = cli.command else {
+        panic!("act command")
+    };
+    Ok(command.command)
+}
+
+#[test]
+fn mouse_coordinates_accept_decimals_and_round_to_the_nearest_pixel() {
+    let ActSubcommand::Mouse(mouse) =
+        parse_act(&["mouse", "click", "--x", "908.0", "--y", "200.5"]).expect("decimal click")
+    else {
+        panic!("mouse command")
+    };
+    let MouseSubcommand::Click(args) = mouse.command else {
+        panic!("mouse click command")
+    };
+    assert_eq!((args.x, args.y), (908, 201));
+
+    let ActSubcommand::Mouse(mouse) =
+        parse_act(&["mouse", "drag", "--from", "10.4,20.6", "--to", "30, 40.2"])
+            .expect("decimal drag")
+    else {
+        panic!("mouse command")
+    };
+    let MouseSubcommand::Drag(args) = mouse.command else {
+        panic!("mouse drag command")
+    };
+    let request = mouse_drag_action(args);
+    assert_eq!(
+        (request.from_x, request.from_y, request.to_x, request.to_y),
+        (10, 21, 30, 40)
+    );
+    assert_eq!((request.steps, request.duration_ms), (Some(20), Some(300)));
+}
+
+#[test]
+fn mouse_input_rejects_values_outside_the_bridge_bounds() {
+    for args in [
+        &["mouse", "move", "--x", "NaN", "--y", "1"][..],
+        &["mouse", "drag", "--from", "1", "--to", "2,3"],
+        &[
+            "mouse", "drag", "--from", "1,2", "--to", "2,3", "--steps", "0",
+        ],
+        &[
+            "mouse",
+            "drag",
+            "--from",
+            "1,2",
+            "--to",
+            "2,3",
+            "--duration-ms",
+            "10001",
+        ],
+        &["mouse", "wheel", "--x", "1", "--y", "1", "--delta", "0"],
+        &["mouse", "wheel", "--x", "1", "--y", "1", "--delta", "-21"],
+    ] {
+        assert!(parse_act(args).is_err(), "{args:?} should be rejected");
+    }
+}
+
+#[test]
+fn key_argument_accepts_every_named_code_the_bridge_maps() {
+    let map = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../bridge-mod/src/Spirectl.Sts2/Live/Sts2BrowserKeyMap.cs"),
+    )
+    .expect("bridge key map");
+    let named = map
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("case \"")?.strip_suffix("\":"))
+        .collect::<Vec<_>>();
+    assert!(named.len() > 10, "key map cases were not found");
+
+    for code in named
+        .into_iter()
+        .chain(["KeyA", "KeyZ", "Digit0", "Numpad9", "F1", "F12"])
+    {
+        assert!(
+            parse_act(&["key", code]).is_ok(),
+            "{code} should be accepted"
+        );
+    }
+    for code in ["e", "Keye", "Key1", "Digit10", "F0", "F13", "F01", "Esc"] {
+        let error = parse_act(&["key", code]).expect_err(code).to_string();
+        assert!(error.contains("KeyE, Digit1"), "{error}");
+    }
+}
+
 #[test]
 fn mouse_coordinate_space_flag_maps_to_request() {
     for (flags, expected) in [
@@ -2552,7 +2642,9 @@ fn mouse_coordinate_space_flag_maps_to_request() {
         let ActSubcommand::Mouse(mouse) = command.command else {
             panic!("mouse command")
         };
-        let MouseSubcommand::Click(args) = mouse.command;
+        let MouseSubcommand::Click(args) = mouse.command else {
+            panic!("mouse click command")
+        };
         let request = mouse_click_action(args);
         assert_eq!(request.coordinate_space, expected as i32);
         assert_eq!((request.x, request.y), (640, 360));

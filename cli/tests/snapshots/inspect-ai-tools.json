@@ -682,6 +682,7 @@
       "limitations": [
         "Use state.actions[] first; each action already carries kind, compact args, owner, and stateRefs for the current screen.",
         "choose is fallback-only for generic, modded, or unmodeled visible controls exposed through state.fallbackChoices[].",
+        "Raw mouse and key input is operator-only CLI input; it is not an act kind.",
         "play-card may require targetId depending on the chosen card; prefer state.actions[].args over guessing from card text.",
         "For multiplayer actions, pass playerId only when intentionally targeting a stable player id; wrong-owner or unsupported-perspective failures preserve requestedPlayerId, resolvedOwnerPlayerId, localPlayerId, hostPlayerId, localRole, action, and remoteOrchestration in the structured error payload. host-local-seat is actionable through semantic actions; true remote clients still require an owning configured-client or host-mediated path."
       ],

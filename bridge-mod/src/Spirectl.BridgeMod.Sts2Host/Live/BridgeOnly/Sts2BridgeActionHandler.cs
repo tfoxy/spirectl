@@ -1,10 +1,14 @@
 using Spirectl.Sts2.Core.Actions;
+using Spirectl.Sts2.Embedding;
 
 namespace Spirectl.Sts2.Live;
 
 /// <summary>Bridge-only router for explicit development verbs; embedded runtime exposes reusable actions only.</summary>
-public sealed class Sts2BridgeActionHandler(IActionHandler reusable, IActionHandler development) : IActionHandler
+public sealed class Sts2BridgeActionHandler(IActionHandler reusable, IActionHandler development)
+    : IActionHandler, IInjectedInputControlSource
 {
+    public void CancelInjectedInput() => (reusable as IInjectedInputControlSource)?.CancelInjectedInput();
+
     public ActionExecutionResult Execute(SemanticActionRequest request)
         => IsDevelopment(request.Kind) ? development.Execute(request) : reusable.Execute(request);
 

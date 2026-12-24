@@ -1416,6 +1416,14 @@ public sealed partial class BridgeRuntimeProtocolAdapter(BridgeRuntime runtime, 
             ActionRequest.ActionOneofCase.SelectCharacter => NewSemantic(request.RequestId, perspective, SemanticActionKind.SelectCharacter, characterId: request.SelectCharacter.CharacterId),
             ActionRequest.ActionOneofCase.UsePotion => NewSemantic(request.RequestId, perspective, SemanticActionKind.UsePotion, potionId: request.UsePotion.PotionId, targetId: BlankToNull(request.UsePotion.TargetId)),
             ActionRequest.ActionOneofCase.MouseClick => NewSemantic(request.RequestId, perspective, SemanticActionKind.MouseClick, mouseX: request.MouseClick.X, mouseY: request.MouseClick.Y, mouseButton: ToDomainMouseButton(request.MouseClick.Button), mouseCoordinateSpace: (MouseCoordinateSpaceKind)request.MouseClick.CoordinateSpace),
+            ActionRequest.ActionOneofCase.MouseMove => NewSemantic(request.RequestId, perspective, SemanticActionKind.MouseMove, mouseX: request.MouseMove.X, mouseY: request.MouseMove.Y, mouseCoordinateSpace: (MouseCoordinateSpaceKind)request.MouseMove.CoordinateSpace),
+            ActionRequest.ActionOneofCase.MouseDrag => NewSemantic(request.RequestId, perspective, SemanticActionKind.MouseDrag, mouseX: request.MouseDrag.FromX, mouseY: request.MouseDrag.FromY, mouseButton: ToDomainMouseButton(request.MouseDrag.Button), mouseCoordinateSpace: (MouseCoordinateSpaceKind)request.MouseDrag.CoordinateSpace, values: DragValues(request.MouseDrag)),
+            ActionRequest.ActionOneofCase.MouseWheel => NewSemantic(request.RequestId, perspective, SemanticActionKind.MouseWheel, mouseX: request.MouseWheel.X, mouseY: request.MouseWheel.Y, mouseCoordinateSpace: (MouseCoordinateSpaceKind)request.MouseWheel.CoordinateSpace, values: Values(("delta", request.MouseWheel.Delta.ToString(System.Globalization.CultureInfo.InvariantCulture)))),
+            ActionRequest.ActionOneofCase.KeyPress => NewSemantic(request.RequestId, perspective, SemanticActionKind.KeyPress) with
+            {
+                Key = request.KeyPress.Key,
+                KeyModifiers = string.Join(',', request.KeyPress.Modifiers),
+            },
             ActionRequest.ActionOneofCase.ClaimReward => NewSemantic(request.RequestId, perspective, SemanticActionKind.ClaimReward, values: Values(("rewardId", request.ClaimReward.RewardId), ("playerId", request.ClaimReward.PlayerId))),
             ActionRequest.ActionOneofCase.SkipRewards => NewSemantic(request.RequestId, perspective, SemanticActionKind.SkipRewards, values: Values(("playerId", request.SkipRewards.PlayerId))),
             ActionRequest.ActionOneofCase.SelectCard => NewSemantic(request.RequestId, perspective, SemanticActionKind.SelectCard, cardId: request.SelectCard.CardId, values: Values(("playerId", request.SelectCard.PlayerId), ("rewardId", request.SelectCard.RewardId))),
@@ -1560,6 +1568,19 @@ public sealed partial class BridgeRuntimeProtocolAdapter(BridgeRuntime runtime, 
                     } : null,
             }
         };
+    }
+
+    private static Dictionary<string, string> DragValues(MouseDragAction drag)
+    {
+        var invariant = System.Globalization.CultureInfo.InvariantCulture;
+        var values = new Dictionary<string, string>
+        {
+            ["toX"] = drag.ToX.ToString(invariant),
+            ["toY"] = drag.ToY.ToString(invariant),
+        };
+        if (drag.HasSteps) values["steps"] = drag.Steps.ToString(invariant);
+        if (drag.HasDurationMs) values["durationMs"] = drag.DurationMs.ToString(invariant);
+        return values;
     }
 
     private static Dictionary<string, string> AutoSlayValues(AutoSlayAction action)
