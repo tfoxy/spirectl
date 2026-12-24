@@ -203,14 +203,18 @@ public sealed class Sts2RenderEncodeBudgetTests
     public async Task AcquireAsync_RebuildsTheGateWhenTheBudgetChanges()
     {
         var original = Sts2RenderEncodeBudget.GameInstances;
+        var originalProcessors = Sts2RenderEncodeBudget.ProcessorCount;
         try
         {
-            Sts2RenderEncodeBudget.GameInstances = Environment.ProcessorCount + 4;
+            // With one or two cores every budget is one slot, and nothing would resize.
+            Sts2RenderEncodeBudget.ProcessorCount = 8;
+            Sts2RenderEncodeBudget.GameInstances = 12;
             Sts2RenderEncodeBudget.ResetGate();
             var acrossResize = await Sts2RenderEncodeBudget.AcquireAsync();
 
             Sts2RenderEncodeBudget.GameInstances = 1;
             var widened = Sts2RenderEncodeBudget.EncodeThreads;
+            Assert.Equal(7, widened);
             var next = Sts2RenderEncodeBudget.AcquireAsync(); // rebuilds; must not be blocked by the old lease
             Assert.True(next.IsCompletedSuccessfully);
             Assert.Equal(widened, Sts2RenderEncodeBudget.CurrentGateThreads);
@@ -221,6 +225,7 @@ public sealed class Sts2RenderEncodeBudgetTests
         }
         finally
         {
+            Sts2RenderEncodeBudget.ProcessorCount = originalProcessors;
             Sts2RenderEncodeBudget.GameInstances = original;
             Sts2RenderEncodeBudget.ResetGate();
         }

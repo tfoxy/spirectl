@@ -63,6 +63,9 @@ public static class Sts2RenderEncodeBudget
     /// </remarks>
     internal static bool ResolveOffloadEnabled(string? rawEnvValue) => rawEnvValue != "0";
 
+    /// <summary>The machine's core count; only tests set it, so they do not depend on the machine.</summary>
+    internal static int ProcessorCount { get; set; } = Environment.ProcessorCount;
+
     private static int _gameInstances = 1;
 
     private static readonly object GateLock = new();
@@ -80,7 +83,7 @@ public static class Sts2RenderEncodeBudget
     }
 
     /// <summary>The current encode fan-out: <c>max(1, ProcessorCount - GameInstances)</c>.</summary>
-    public static int EncodeThreads => ComputeEncodeThreads(Environment.ProcessorCount, GameInstances);
+    public static int EncodeThreads => ComputeEncodeThreads(ProcessorCount, GameInstances);
 
     /// <summary>Pure form of <see cref="EncodeThreads"/> (the unit-tested seam).</summary>
     public static int ComputeEncodeThreads(int processorCount, int gameInstances)
