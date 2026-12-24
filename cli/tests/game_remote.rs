@@ -15,7 +15,7 @@ impl Harness {
             bridge_metadata_dll(&[
                 ("SpirectlSts2ApiLane", "v111"),
                 ("SpirectlBuiltAgainstGameVersion", "v0.111.0"),
-                ("SpirectlBuiltAgainstMainAssemblyHash", "123"),
+                ("SpirectlBuiltAgainstMainAssemblyHash", "42"),
             ]),
         )
         .unwrap();

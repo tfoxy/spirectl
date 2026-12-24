@@ -4044,23 +4044,126 @@ fn seed_source_bridge(publish: &Path, lane: &str, version: &str) {
         bridge_metadata_dll(&[
             ("SpirectlSts2ApiLane", lane),
             ("SpirectlBuiltAgainstGameVersion", version),
-            ("SpirectlBuiltAgainstMainAssemblyHash", "456"),
+            ("SpirectlBuiltAgainstMainAssemblyHash", "123"),
         ]),
     )
     .unwrap();
     fs::write(publish.join("Spirectl.BridgeMod.dll"), b"library").unwrap();
 }
 
+/// The folder `bridge_lane_fixture`'s install (hash 123) builds into.
+fn fixture_build_dir(artifacts_root: &Path, lane: &str, version: &str) -> PathBuf {
+    artifacts_root.join(lane).join(format!("{version}-123"))
+}
+
 #[test]
-fn bridge_lane_output_paths_are_isolated() {
+fn bridge_lane_each_game_build_gets_its_own_folder() {
     let root = Path::new("artifacts/live-bridge");
-    for lane in ["v111", "v113"] {
-        let lane_root = bridge_lane_artifacts_dir(root, lane);
+    let folder = |lane: &str, version: &str, hash: Option<i64>| {
+        bridge_build_artifacts_dir(
+            root,
+            lane,
+            &game_build::GameReleaseInfo {
+                version: version.to_string(),
+                commit: String::new(),
+                main_assembly_hash: hash,
+            },
+        )
+    };
+    assert_eq!(
+        folder("v113", "v0.113.0", Some(123)),
+        root.join("v113/v0.113.0-123")
+    );
+    assert_ne!(
+        folder("v113", "v0.114.1", Some(123)),
+        folder("v113", "v0.114.1", Some(123 + (1 << 32))),
+        "hashes that differ only above 32 bits"
+    );
+    assert_ne!(
+        folder("v113", "v0.113.0", Some(123)),
+        folder("v113", "v0.115.0", Some(123)),
+        "two game versions of one lane"
+    );
+    assert_ne!(
+        folder("v113", "v0.115.0", Some(123)),
+        folder("v113", "v0.115.0", Some(124)),
+        "one version string, two builds"
+    );
+    assert_eq!(
+        folder("v111", "v0.111.0", None),
+        root.join("v111/v0.111.0-nohash")
+    );
+}
+
+#[test]
+fn bridge_lane_source_build_keeps_msbuild_output_in_the_build_folder() {
+    let build_root = Path::new("/artifacts/live-bridge/v113/v0.115.0-0000007b");
+    let commands = source_bridge_dotnet_args(
+        Path::new("/repo"),
+        Path::new("/game/assemblies"),
+        build_root,
+    );
+    for (args, verb, output) in [
+        (&commands[0], "build", "loader"),
+        (&commands[1], "publish", "host-publish"),
+    ] {
+        assert_eq!(args[0], verb);
         assert_eq!(
-            lane_root.join("host-publish"),
-            root.join(lane).join("host-publish")
+            args[2..4],
+            [
+                "--output".to_string(),
+                build_root.join(output).display().to_string()
+            ]
         );
-        assert_eq!(lane_root.join("loader"), root.join(lane).join("loader"));
+        for property in [
+            "-p:Sts2AssembliesDir=/game/assemblies".to_string(),
+            format!(
+                "-p:SpirectlConsumerBuildDir={}",
+                build_root.join("build").display()
+            ),
+        ] {
+            assert!(args.contains(&property), "{property} missing from {args:?}");
+        }
+    }
+}
+
+#[test]
+fn bridge_lane_staged_library_from_another_lane_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let layout = bridge_lane_fixture(&temp.path().join("target"), "v0.113.0");
+    let target = game_build::read_release_info(&layout.game_path).unwrap();
+    let publish = temp.path().join("build/host-publish");
+    let stage = temp.path().join("stage");
+    let other_lane = bridge_metadata_dll(&[("SpirectlSts2ApiLane", "v111")]);
+    for (folder, name) in [
+        ("host-publish", "Spirectl.Sts2.dll"),
+        ("loader", "spirectlbridge.dll"),
+    ] {
+        seed_source_bridge(&publish, "v113", "v0.113.0");
+        let path = temp.path().join("build").join(folder).join(name);
+        fs::write(&path, &other_lane).unwrap();
+        let error = stage_source_bridge(
+            "test",
+            &layout,
+            temp.path(),
+            &publish,
+            &stage,
+            "1.0.0",
+            Some(&target),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(error.payload["error"]["code"], "bridge_lane_mismatch");
+        assert_eq!(error.payload["error"]["compiledLane"], "v111");
+        assert_eq!(
+            error.payload["error"]["assembly"],
+            stage.join(name).display().to_string()
+        );
+        assert!(error.payload["error"]["hostDll"].is_null());
+        let message = error.payload["error"]["message"].as_str().unwrap();
+        assert!(message.contains(name), "{message}");
+        assert!(!stage.join(BRIDGE_MANIFEST_NAME).exists());
+        fs::remove_file(&path).unwrap();
     }
 }
 
@@ -4142,6 +4245,131 @@ fn bridge_lane_source_refuses_different_assemblies_before_build() {
 }
 
 #[test]
+fn bridge_lane_source_refuses_assemblies_of_another_build_of_the_same_version() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut layout = bridge_lane_fixture(&temp.path().join("target"), "v0.114.1");
+    let other = bridge_lane_fixture(&temp.path().join("other"), "v0.114.1");
+    layout.assemblies_dir = other.assemblies_dir;
+    let target = game_build::read_release_info(&layout.game_path).unwrap();
+    let stage = temp.path().join("stage");
+    for release_info in [
+        json!({"version": "v0.114.1", "main_assembly_hash": 456}),
+        json!({"version": "v0.114.1"}),
+    ] {
+        fs::write(
+            temp.path().join("other/release_info.json"),
+            release_info.to_string(),
+        )
+        .unwrap();
+        let error = stage_source_bridge(
+            "test",
+            &layout,
+            temp.path(),
+            &temp.path().join("build/host-publish"),
+            &stage,
+            "1.0.0",
+            Some(&target),
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(error.payload["error"]["code"], "bridge_lane_mismatch");
+        let message = error.payload["error"]["message"].as_str().unwrap();
+        assert!(message.contains("main_assembly_hash 123"), "{message}");
+        assert!(!stage.exists(), "refuse before building or staging");
+    }
+}
+
+#[test]
+fn bridge_lane_reuse_refuses_a_publish_compiled_for_another_hash() {
+    let temp = tempfile::tempdir().unwrap();
+    let layout = bridge_lane_fixture(&temp.path().join("target"), "v0.114.1");
+    fs::create_dir_all(&layout.mod_dir).unwrap();
+    let marker = layout.mod_dir.join("keep.txt");
+    fs::write(&marker, "installed bridge").unwrap();
+    let mut config = AppConfig::default();
+    config.artifacts.dir = temp.path().join("artifacts").display().to_string();
+    let publish = fixture_build_dir(
+        &Path::new(&config.artifacts.dir).join("live-bridge"),
+        "v113",
+        "v0.114.1",
+    )
+    .join("host-publish");
+    for compiled_hash in [Some("456"), None] {
+        seed_source_bridge(&publish, "v113", "v0.114.1");
+        let mut metadata = vec![
+            ("SpirectlSts2ApiLane", "v113"),
+            ("SpirectlBuiltAgainstGameVersion", "v0.114.1"),
+        ];
+        metadata.extend(compiled_hash.map(|hash| ("SpirectlBuiltAgainstMainAssemblyHash", hash)));
+        fs::write(
+            publish.join("Spirectl.BridgeMod.Sts2Host.dll"),
+            bridge_metadata_dll(&metadata),
+        )
+        .unwrap();
+        let error = deploy_bridge(
+            "game install-bridge",
+            &config,
+            &layout,
+            BridgeDeployOptions {
+                no_build: true,
+                force: true,
+                skip_mod_load_order: true,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.payload["error"]["code"], "bridge_lane_mismatch");
+        let message = error.payload["error"]["message"].as_str().unwrap();
+        assert!(message.contains("main_assembly_hash"), "{message}");
+        assert!(message.contains("without --no-build"), "{message}");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "installed bridge");
+        assert_eq!(fs::read_dir(&layout.mod_dir).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn bridge_lane_release_refuses_a_nested_library_from_another_lane() {
+    let temp = tempfile::tempdir().unwrap();
+    let version = "9.8.7";
+    seed_release_cache_lane(temp.path(), version, "v111");
+    let other_lane = bridge_metadata_dll(&[("SpirectlSts2ApiLane", "v113")]);
+    let archive = release_bridge_zip(
+        version,
+        Some(("spirectlbridge/lib/Spirectl.Example.dll", &other_lane)),
+    );
+    let cache = temp.path().join("release-cache").join(version).join("v111");
+    let archive_name = format!("spirectlbridge-v{version}-v111.zip");
+    fs::write(cache.join(&archive_name), &archive).unwrap();
+    fs::write(
+        cache.join(format!("spirectlbridge-v{version}-v111.manifest.json")),
+        json!({
+            "schemaVersion": RELEASE_MANIFEST_SCHEMA,
+            "version": version,
+            "archive": {"name": archive_name, "sha256": sha256_hex(&archive)}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let stage = temp.path().join("stage");
+    fs::create_dir_all(&stage).unwrap();
+    let error = stage_release_bridge(
+        "test",
+        temp.path(),
+        &stage,
+        version,
+        Some("v111"),
+        None,
+        &temp.path().join("release_info.json"),
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(error.payload["error"]["code"], "bridge_lane_mismatch");
+    assert_eq!(error.payload["error"]["compiledLane"], "v113");
+    let message = error.payload["error"]["message"].as_str().unwrap();
+    assert!(message.contains("Spirectl.Example.dll"), "{message}");
+}
+
+#[test]
 fn bridge_lane_matching_source_publish_stamps_compiled_identity_and_stable_hash() {
     let temp = tempfile::tempdir().unwrap();
     for (lane, version) in [
@@ -4190,8 +4418,8 @@ fn bridge_lane_matching_source_publish_stamps_compiled_identity_and_stable_hash(
                 version
             );
             assert_eq!(
-                manifest["buildIdentity"]["builtAgainstGame"]["mainAssemblyHash"], 456,
-                "stamp the compiled hash, not the current install's hash"
+                manifest["buildIdentity"]["builtAgainstGame"]["mainAssemblyHash"],
+                123
             );
             hashes.push(stage_content_hash("test", &stage).unwrap());
         }
@@ -4227,10 +4455,22 @@ fn bridge_lane_deploy_refusal_preserves_existing_mod_and_ignores_shared_publish(
     let mut config = AppConfig::default();
     config.artifacts.dir = temp.path().join("artifacts").display().to_string();
     let root = Path::new(&config.artifacts.dir).join("live-bridge");
-    seed_source_bridge(&root.join("host-publish"), "v111", "v0.111.0");
+    // Neither a lane-wide publish nor another version of this lane is reused,
+    // however well its metadata matches.
+    seed_source_bridge(&root.join("host-publish"), "v113", "v0.113.0");
+    seed_source_bridge(&root.join("v113/host-publish"), "v113", "v0.113.0");
+    seed_source_bridge(
+        &fixture_build_dir(&root, "v113", "v0.115.0").join("host-publish"),
+        "v113",
+        "v0.113.0",
+    );
     for stale_lane in [false, true] {
         if stale_lane {
-            seed_source_bridge(&root.join("v113/host-publish"), "v111", "v0.111.0");
+            seed_source_bridge(
+                &fixture_build_dir(&root, "v113", "v0.113.0").join("host-publish"),
+                "v111",
+                "v0.111.0",
+            );
         }
         let error = deploy_bridge(
             "game install-bridge",
@@ -4255,11 +4495,13 @@ fn bridge_lane_matching_deploy_skips_identical_content_and_force_recopies() {
     let layout = bridge_lane_fixture(&temp.path().join("target"), "v0.114.1");
     let mut config = AppConfig::default();
     config.artifacts.dir = temp.path().join("artifacts").display().to_string();
-    seed_source_bridge(
-        &Path::new(&config.artifacts.dir).join("live-bridge/v113/host-publish"),
+    let publish = fixture_build_dir(
+        &Path::new(&config.artifacts.dir).join("live-bridge"),
         "v113",
         "v0.114.1",
-    );
+    )
+    .join("host-publish");
+    seed_source_bridge(&publish, "v113", "v0.114.1");
     for (force, expected, reason) in [
         (false, true, "not_installed"),
         (false, false, "content_unchanged"),
@@ -4282,12 +4524,7 @@ fn bridge_lane_matching_deploy_skips_identical_content_and_force_recopies() {
         assert_eq!(result["gameBuild"]["apiLane"], "v113");
         assert_eq!(result["warnings"][0]["code"], "untested_game_build");
         assert_eq!(result["warnings"][0]["gameVersion"], "v0.114.1");
-        assert!(
-            result["build"]["publishDir"]
-                .as_str()
-                .unwrap()
-                .ends_with("live-bridge/v113/host-publish")
-        );
+        assert_eq!(result["build"]["publishDir"], publish.display().to_string());
     }
 }
 

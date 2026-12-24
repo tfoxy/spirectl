@@ -1576,9 +1576,13 @@ fn deploy_bridge(
             )
         })?;
     let artifacts_root = absolute_artifacts_dir(config).join("live-bridge");
-    let lane_root = bridge_lane_artifacts_dir(&artifacts_root, install_lane);
-    let publish_dir = lane_root.join("host-publish");
-    let stage_dir = lane_root.join("staging").join(DEPLOYED_MOD_DIR_NAME);
+    let build_root = bridge_build_artifacts_dir(
+        &artifacts_root,
+        install_lane,
+        install_release_info.as_ref().expect("resolved target"),
+    );
+    let publish_dir = build_root.join("host-publish");
+    let stage_dir = build_root.join("staging").join(DEPLOYED_MOD_DIR_NAME);
     if stage_dir.exists() {
         fs::remove_dir_all(&stage_dir).map_err(io_lifecycle_error(command_name))?;
     }
@@ -1732,8 +1736,62 @@ fn deploy_bridge(
     }))
 }
 
-fn bridge_lane_artifacts_dir(artifacts_root: &Path, lane: &str) -> PathBuf {
-    artifacts_root.join(lane)
+/// One folder per target game build. A lane covers several game versions, so a
+/// folder per lane would let two of them share compiled output.
+fn bridge_build_artifacts_dir(
+    artifacts_root: &Path,
+    lane: &str,
+    target: &game_build::GameReleaseInfo,
+) -> PathBuf {
+    let hash = target
+        .main_assembly_hash
+        .map_or_else(|| "nohash".to_string(), |hash| hash.to_string());
+    artifacts_root
+        .join(lane)
+        .join(format!("{}-{hash}", target.version))
+}
+
+/// The loader build and host publish of a source bridge. `build_root` receives
+/// their outputs and, through `SpirectlConsumerBuildDir`, every referenced
+/// project's obj/ and bin/, so builds for different game builds never meet.
+fn source_bridge_dotnet_args(
+    repo_root: &Path,
+    assemblies_dir: &Path,
+    build_root: &Path,
+) -> [Vec<String>; 2] {
+    [
+        (
+            "build",
+            "Spirectl.BridgeMod.Sts2Host.Loader/Spirectl.BridgeMod.Sts2Host.Loader.csproj",
+            "loader",
+        ),
+        (
+            "publish",
+            "Spirectl.BridgeMod.Sts2Host/Spirectl.BridgeMod.Sts2Host.csproj",
+            "host-publish",
+        ),
+    ]
+    .map(|(verb, project, output)| {
+        vec![
+            verb.to_string(),
+            repo_root
+                .join("bridge-mod/src")
+                .join(project)
+                .display()
+                .to_string(),
+            "--output".to_string(),
+            build_root.join(output).display().to_string(),
+            "--configuration".to_string(),
+            BUILD_CONFIGURATION.to_string(),
+            "-m:1".to_string(),
+            format!("-p:Sts2AssembliesDir={}", assemblies_dir.display()),
+            format!(
+                "-p:SpirectlConsumerBuildDir={}",
+                build_root.join("build").display()
+            ),
+            "-p:EnableSts2LiveHost=true".to_string(),
+        ]
+    })
 }
 
 fn source_bridge_release_info(
@@ -1742,36 +1800,50 @@ fn source_bridge_release_info(
     target: &game_build::GameReleaseInfo,
 ) -> Result<game_build::GameReleaseInfo, AppError> {
     let assemblies_info = game_build::read_release_info_for_assemblies_dir(&layout.assemblies_dir);
-    if let Some(info) = assemblies_info
-        .as_ref()
-        .filter(|info| info.version == target.version)
-    {
+    if let Some(info) = assemblies_info.as_ref().filter(|info| {
+        info.version == target.version
+            && (target.main_assembly_hash.is_none()
+                || info.main_assembly_hash == target.main_assembly_hash)
+    }) {
         return Ok(info.clone());
     }
     let assemblies_release_path = layout
         .assemblies_dir
         .join("..")
         .join(game_build::RELEASE_INFO_FILE_NAME);
-    let found = assemblies_info.as_ref().map(|info| info.version.as_str());
+    let found = assemblies_info.as_ref().map_or_else(
+        || "missing or unreadable version".to_string(),
+        |info| {
+            format!(
+                "{} (main_assembly_hash {})",
+                info.version,
+                describe_assembly_hash(info.main_assembly_hash)
+            )
+        },
+    );
     Err(lifecycle_error(
         2,
         "bridge_lane_mismatch",
         command_name,
         &format!(
-            "target install '{}' is game version '{}', but assemblies '{}' read '{}' as {}; \
-             point game.assembliesDir at the target install before building the bridge",
+            "target install '{}' is game version '{}' (main_assembly_hash {}), but assemblies \
+             '{}' read '{}' as {found}; point game.assembliesDir at the target install before building the bridge",
             layout.game_path.display(),
             target.version,
+            describe_assembly_hash(target.main_assembly_hash),
             layout.assemblies_dir.display(),
-            assemblies_release_path.display(),
-            found.unwrap_or("missing or unreadable version")
+            assemblies_release_path.display()
         ),
     ))
 }
 
+fn describe_assembly_hash(hash: Option<i64>) -> String {
+    hash.map_or_else(|| "missing".to_string(), |hash| hash.to_string())
+}
+
 fn verify_bridge_lane(
     command_name: &str,
-    host_dll: &Path,
+    assembly: &Path,
     target_lane: &str,
     compiled_lane: Option<&str>,
     hint: &str,
@@ -1784,8 +1856,8 @@ fn verify_bridge_lane(
         "bridge_lane_mismatch",
         command_name,
         &format!(
-            "staged Host DLL '{}' has SpirectlSts2ApiLane {}, but the target install needs '{}'.{}",
-            host_dll.display(),
+            "staged bridge assembly '{}' has SpirectlSts2ApiLane {}, but the target install needs '{}'.{}",
+            assembly.display(),
             compiled_lane.unwrap_or("missing or unreadable"),
             target_lane,
             hint
@@ -1793,7 +1865,10 @@ fn verify_bridge_lane(
     );
     error.payload["error"]["expectedLane"] = json!(target_lane);
     error.payload["error"]["compiledLane"] = json!(compiled_lane);
-    error.payload["error"]["hostDll"] = json!(host_dll.display().to_string());
+    error.payload["error"]["assembly"] = json!(assembly.display().to_string());
+    if assembly.file_name() == Some(OsStr::new("Spirectl.BridgeMod.Sts2Host.dll")) {
+        error.payload["error"]["hostDll"] = json!(assembly.display().to_string());
+    }
     Err(error)
 }
 
@@ -1813,6 +1888,21 @@ fn verified_staged_bridge_metadata(
         compiled_lane.as_deref(),
         hint,
     )?;
+    // The Host DLL must name its lane. Any other staged assembly that names one
+    // (the loader and our libraries do, third-party ones do not) must agree.
+    let mut staged = Vec::new();
+    collect_stage_entries(command_name, stage_dir, Path::new(""), &mut staged)?;
+    staged.sort();
+    let libraries = staged
+        .iter()
+        .map(|relative| stage_dir.join(relative))
+        .filter(|path| path.extension() == Some(OsStr::new("dll")));
+    for library in libraries {
+        let library_bytes = fs::read(&library).map_err(io_lifecycle_error(command_name))?;
+        if let Some(lane) = assembly_metadata::read(&library_bytes, "SpirectlSts2ApiLane") {
+            verify_bridge_lane(command_name, &library, target_lane, Some(&lane), hint)?;
+        }
+    }
     Ok(bytes)
 }
 
@@ -1851,14 +1941,8 @@ fn stage_source_bridge(
         fs::remove_dir_all(stage_dir).map_err(io_lifecycle_error(command_name))?;
     }
     fs::create_dir_all(stage_dir).map_err(io_lifecycle_error(command_name))?;
-    let loader_project = repo_root
-        .join("bridge-mod/src/Spirectl.BridgeMod.Sts2Host.Loader/Spirectl.BridgeMod.Sts2Host.Loader.csproj");
-    let host_project = repo_root
-        .join("bridge-mod/src/Spirectl.BridgeMod.Sts2Host/Spirectl.BridgeMod.Sts2Host.csproj");
-    let loader_output_dir = publish_dir
-        .parent()
-        .expect("lane publish parent")
-        .join("loader");
+    let build_root = publish_dir.parent().expect("build publish parent");
+    let loader_output_dir = build_root.join("loader");
     let loader_dll = loader_output_dir.join(format!("{DEPLOYED_MOD_DIR_NAME}.dll"));
 
     if build {
@@ -1869,36 +1953,12 @@ fn stage_source_bridge(
         if loader_output_dir.exists() {
             fs::remove_dir_all(&loader_output_dir).map_err(io_lifecycle_error(command_name))?;
         }
+        let [loader_args, host_args] =
+            source_bridge_dotnet_args(repo_root, &layout.assemblies_dir, build_root);
         crate::progress::emit(command_name, "bridge.build", Value::Null);
-        run_dotnet_command(
-            command_name,
-            &[
-                "build".to_string(),
-                loader_project.display().to_string(),
-                "--output".to_string(),
-                loader_output_dir.display().to_string(),
-                "--configuration".to_string(),
-                BUILD_CONFIGURATION.to_string(),
-                "-m:1".to_string(),
-                "-p:Sts2AssembliesDir=".to_string() + &layout.assemblies_dir.display().to_string(),
-                "-p:EnableSts2LiveHost=true".to_string(),
-            ],
-        )?;
+        run_dotnet_command(command_name, &loader_args)?;
         crate::progress::emit(command_name, "bridge.publish", Value::Null);
-        run_dotnet_command(
-            command_name,
-            &[
-                "publish".to_string(),
-                host_project.display().to_string(),
-                "--configuration".to_string(),
-                BUILD_CONFIGURATION.to_string(),
-                "--output".to_string(),
-                publish_dir.display().to_string(),
-                "-m:1".to_string(),
-                "-p:Sts2AssembliesDir=".to_string() + &layout.assemblies_dir.display().to_string(),
-                "-p:EnableSts2LiveHost=true".to_string(),
-            ],
-        )?;
+        run_dotnet_command(command_name, &host_args)?;
     }
 
     let lane_mismatch_hint = if build {
@@ -1967,14 +2027,27 @@ fn stage_source_bridge(
             ),
         ));
     }
+    let compiled_hash =
+        assembly_metadata::read(&compiled, "SpirectlBuiltAgainstMainAssemblyHash")
+            .and_then(|hash| hash.parse().ok());
+    if target.main_assembly_hash.is_some() && compiled_hash != target.main_assembly_hash {
+        return Err(lifecycle_error(
+            2,
+            "bridge_lane_mismatch",
+            command_name,
+            &format!(
+                "staged Host DLL was compiled for main_assembly_hash {}, but target '{}' has \
+                 main_assembly_hash {}.{lane_mismatch_hint}",
+                describe_assembly_hash(compiled_hash),
+                layout.game_path.display(),
+                describe_assembly_hash(target.main_assembly_hash)
+            ),
+        ));
+    }
     let game_build_stamp = BridgeGameBuildStamp::from_install(&game_build::GameReleaseInfo {
         version: compiled_version.expect("verified compiled version"),
         commit: String::new(),
-        main_assembly_hash: assembly_metadata::read(
-            &compiled,
-            "SpirectlBuiltAgainstMainAssemblyHash",
-        )
-        .and_then(|hash| hash.parse().ok()),
+        main_assembly_hash: compiled_hash,
     });
     write_bridge_manifest(
         command_name,

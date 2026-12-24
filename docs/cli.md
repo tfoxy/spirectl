@@ -1434,9 +1434,10 @@ refuses:
 - `bridge_release_cache_missing` — naming the lane and the expected archive, when no payload for it is cached.
 - `bridge_release_lane_mismatch` — the archive's own manifest claims a different lane than its name.
 - `bridge_lane_mismatch` (exit 2) — the staged Host DLL has missing or mismatched compiled lane metadata,
-  a source publish claims a different game version, or the assemblies and target installs have different
-  versions. No bridge files are copied into the mods directory on refusal. The JSON error carries
-  `expectedLane`, `compiledLane` (null when absent), and `hostDll` for compiled lane failures.
+  another staged bridge assembly names a different lane, a source publish claims a different game version
+  or assembly hash, or the assemblies and target installs differ in version or `main_assembly_hash`. No
+  bridge files are copied into the mods directory on refusal. The JSON error carries `expectedLane`, `compiledLane` (null when absent), and
+  `assembly` (the refused file) for compiled lane failures, plus `hostDll` when that file is the Host DLL.
 
 The lane table in `bridge-mod/Sts2GameApi.props` contains numeric version floors, not exact version
 matches: v0.111.0 selects `v111`, and v0.113.0 or newer selects `v113`. Versions must have the form
@@ -1483,14 +1484,23 @@ source checkout — `game install-bridge` detects it from the install and builds
 it just has no published archive. `scripts/sts2-api-lanes.sh --releasable` prints the subset, and packaging,
 the release manifest and the `--no-build` refusal all read it.
 
-Source outputs are isolated under `<artifacts>/live-bridge/<lane>/host-publish` and the adjacent
-`loader/` directory. Before building, the assemblies directory's parent `release_info.json` must name
-the same version as the target install. Before installation, the Host DLL's `SpirectlSts2ApiLane`
-assembly metadata must match the target lane, including for released archives. Source manifests use
-that DLL's verified game version and compiled assembly hash. In a source checkout, `--no-build` can
-fall back to a previous source publish for the same lane; stale or unidentifiable output is refused
-with `bridge_lane_mismatch`. Rerun without `--no-build` to produce matching output. Older source
-publishes in the shared `live-bridge/host-publish` directory are not reused.
+Each target game build has its own folder, `<artifacts>/live-bridge/<lane>/<version>-<hash>/`, where
+`<hash>` is the install's full `main_assembly_hash` (`nohash` without one). It holds
+`host-publish/`, `loader/`, `staging/` and `build/`, the last being the `obj/` and `bin/` of every
+project a source build compiles (passed as `SpirectlConsumerBuildDir`), so builds for two game builds
+never share compiled output, even within one lane. Only NuGet restore files stay in the source tree.
+Each game build keeps a folder of about 73 MB. Nothing removes these folders; delete any of them when no
+install is running.
+
+Before building, the assemblies directory's parent `release_info.json` must name the same version as
+the target install and, when the target has a `main_assembly_hash`, the same hash. A source Host DLL must
+also have been compiled for that hash. Before installation, the Host DLL's `SpirectlSts2ApiLane` assembly metadata must
+match the target lane, and so must that of every other staged assembly that carries it, including for
+released archives. Source manifests use the Host DLL's verified game version and compiled assembly
+hash. In a source checkout, `--no-build` can fall back to a previous source publish of the exact target
+build; missing, stale or unidentifiable output is refused with `bridge_lane_mismatch`. Rerun without
+`--no-build` to produce matching output. Publishes in the older `live-bridge/host-publish` and
+`live-bridge/<lane>/host-publish` directories are not reused.
 
 ### Deploy Build Output Contract
 

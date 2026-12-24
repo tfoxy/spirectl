@@ -1537,6 +1537,70 @@ async fn game_install_bridge_hash_skips_the_copy_until_forced() {
     );
 }
 
+/// An install may be reading any build folder, so a later build removes none of
+/// them: the oldest of five stays installable.
+#[cfg(unix)]
+#[tokio::test]
+async fn game_install_bridge_keeps_the_folder_of_every_game_build() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let fake_bin_dir = workspace.path().join("fake-bin");
+    fs::create_dir_all(&fake_bin_dir).expect("fake bin dir");
+    write_fake_dotnet(&fake_bin_dir);
+
+    let game_dir = create_fake_game_layout();
+    let config = write_config(&AppConfig {
+        game: GameConfig {
+            path: game_dir.path().to_string_lossy().into_owned(),
+            ..GameConfig::default()
+        },
+        ..AppConfig::default()
+    });
+
+    let path_value = std::env::var("PATH").expect("PATH");
+    let prefixed_path = format!("{}:{}", fake_bin_dir.display(), path_value);
+    let workdir = workspace.path().to_path_buf();
+    let config_path = config.path().to_string_lossy().into_owned();
+    let data_root = workspace.path().join("data");
+    fs::create_dir_all(&data_root).expect("data root");
+    let xdg_data_home = data_root.to_string_lossy().into_owned();
+    let game_path = game_dir.path().to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let install = |extra: &[&str]| {
+            let mut argv = vec![
+                "--json",
+                "--config",
+                &config_path,
+                "game",
+                "install-bridge",
+            ];
+            argv.extend_from_slice(extra);
+            run_json_in_dir_with_env(
+                &workdir,
+                &argv,
+                &[("PATH", &prefixed_path), ("XDG_DATA_HOME", &xdg_data_home)],
+            )
+        };
+        let publish_dirs: Vec<PathBuf> =
+            ["v0.111.0", "v0.111.1", "v0.113.0", "v0.114.0", "v0.115.0"]
+                .iter()
+                .map(|version| {
+                    write_game_release_info(&game_path, version, 1_692_500_715);
+                    let built = install(&[]);
+                    PathBuf::from(built["build"]["publishDir"].as_str().expect("publish dir"))
+                })
+                .collect();
+        for publish_dir in &publish_dirs {
+            assert!(publish_dir.is_dir(), "{} was removed", publish_dir.display());
+        }
+        write_game_release_info(&game_path, "v0.111.0", 1_692_500_715);
+        let oldest = install(&["--no-build", "--force"]);
+        assert_eq!(oldest["installed"], true);
+        assert_eq!(oldest["acquisition"]["kind"], "source-publish");
+    })
+    .await
+    .expect("join installs");
+}
+
 /// `--progress` must never contaminate stdout: the structured result has to
 /// stay parseable while the progress lines go to stderr.
 #[cfg(unix)]
