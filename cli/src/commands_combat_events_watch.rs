@@ -1,6 +1,4 @@
-use super::state_watch::{
-    app_error_to_bridge_error, is_live_watch_transport, non_empty_or_observed,
-};
+use super::state_watch::{is_live_watch_transport, keep_write_failure, non_empty_or_observed};
 use super::{handshake_request, write_ndjson_event};
 use crate::{
     AppContext, AppError, DEFAULT_BRIDGE_RPC_TIMEOUT_MS, EventsArgs, RuntimeBridgeClient, bridge,
@@ -35,8 +33,9 @@ pub(crate) fn stream_combat_events_watch_json<W: Write>(
     let max_events = args.max_events;
     let fail_fast = args.fail_fast;
     let watch_request = build_combat_events_request(&args, rpc_timeout_ms);
+    let mut write_failure = None;
 
-    client
+    let watched = client
         .watch_combat_events(watch_request, |event| {
             // The bridge assigns the authoritative monotonic sequence; emit it verbatim.
             match event.payload {
@@ -53,7 +52,8 @@ pub(crate) fn stream_combat_events_watch_json<W: Write>(
                             "sourceCardModelId": nullable_string(damage.source_card_model_id),
                         },
                     });
-                    write_ndjson_event(writer, &output).map_err(app_error_to_bridge_error)?;
+                    write_ndjson_event(writer, &output)
+                        .map_err(|error| keep_write_failure(&mut write_failure, error))?;
                     if max_events.is_some_and(|max_events| emitted >= max_events) {
                         return Ok(false);
                     }
@@ -71,7 +71,8 @@ pub(crate) fn stream_combat_events_watch_json<W: Write>(
                             "sourceRelicModelId": nullable_string(upgrade.source_relic_model_id),
                         },
                     });
-                    write_ndjson_event(writer, &output).map_err(app_error_to_bridge_error)?;
+                    write_ndjson_event(writer, &output)
+                        .map_err(|error| keep_write_failure(&mut write_failure, error))?;
                     if max_events.is_some_and(|max_events| emitted >= max_events) {
                         return Ok(false);
                     }
@@ -89,7 +90,8 @@ pub(crate) fn stream_combat_events_watch_json<W: Write>(
                             "amount": vfx.amount,
                         },
                     });
-                    write_ndjson_event(writer, &output).map_err(app_error_to_bridge_error)?;
+                    write_ndjson_event(writer, &output)
+                        .map_err(|error| keep_write_failure(&mut write_failure, error))?;
                     if max_events.is_some_and(|max_events| emitted >= max_events) {
                         return Ok(false);
                     }
@@ -103,10 +105,12 @@ pub(crate) fn stream_combat_events_watch_json<W: Write>(
                         "observedAtUtc": non_empty_or_observed(event.observed_at_utc),
                         "error": bridge_error_payload(&error).get("error").cloned().unwrap_or_else(|| bridge_error_payload(&error)),
                     });
-                    write_ndjson_event(writer, &output).map_err(app_error_to_bridge_error)?;
+                    let written = write_ndjson_event(writer, &output);
+                    // The bridge failure decides the exit code, even if reporting it failed.
                     if fail_fast {
                         return Err(error);
                     }
+                    written.map_err(|error| keep_write_failure(&mut write_failure, error))?;
                     if max_events.is_some_and(|max_events| emitted >= max_events) {
                         return Ok(false);
                     }
@@ -114,8 +118,12 @@ pub(crate) fn stream_combat_events_watch_json<W: Write>(
                 }
                 None => Ok(true),
             }
-        })
-        .map_err(AppError::bridge)
+        });
+
+    match write_failure {
+        Some(error) => Err(error),
+        None => watched.map_err(AppError::bridge),
+    }
 }
 
 fn build_combat_events_request(

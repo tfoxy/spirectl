@@ -119,10 +119,12 @@ fn stream_state_watch_polling_json<W: Write>(
                     event["suppressedDuplicateCount"] = json!(suppressed_duplicates);
                     suppressed_duplicates = 0;
                 }
-                write_ndjson_event(writer, &event)?;
+                let written = write_ndjson_event(writer, &event);
+                // The bridge failure decides the exit code, even if reporting it failed.
                 if args.fail_fast {
                     return Err(AppError::bridge(error));
                 }
+                written?;
                 if args
                     .max_events
                     .is_some_and(|max_events| sequence >= max_events)
@@ -152,8 +154,9 @@ fn stream_state_watch_reactive_json<W: Write>(
     let max_events = args.max_events;
     let fail_fast = args.fail_fast;
     let watch_request = build_state_watch_request(&args, rpc_timeout_ms);
+    let mut write_failure = None;
 
-    client
+    let watched = client
         .watch_state(watch_request, |event| {
             match event.payload {
                 Some(bridge::proto::state_watch_event::Payload::State(response)) => {
@@ -177,7 +180,8 @@ fn stream_state_watch_reactive_json<W: Write>(
                             output["suppressedDuplicateCount"] = json!(suppressed_duplicates);
                             suppressed_duplicates = 0;
                         }
-                        write_ndjson_event(writer, &output).map_err(app_error_to_bridge_error)?;
+                        write_ndjson_event(writer, &output)
+                            .map_err(|error| keep_write_failure(&mut write_failure, error))?;
                         last_fingerprint = Some(fingerprint);
                         if max_events.is_some_and(|max_events| sequence >= max_events) {
                             return Ok(false);
@@ -199,10 +203,11 @@ fn stream_state_watch_reactive_json<W: Write>(
                         output["suppressedDuplicateCount"] = json!(suppressed_duplicates);
                         suppressed_duplicates = 0;
                     }
-                    write_ndjson_event(writer, &output).map_err(app_error_to_bridge_error)?;
+                    let written = write_ndjson_event(writer, &output);
                     if fail_fast {
                         return Err(error);
                     }
+                    written.map_err(|error| keep_write_failure(&mut write_failure, error))?;
                     if max_events.is_some_and(|max_events| sequence >= max_events) {
                         return Ok(false);
                     }
@@ -210,8 +215,12 @@ fn stream_state_watch_reactive_json<W: Write>(
                 }
                 None => Ok(true),
             }
-        })
-        .map_err(AppError::bridge)
+        });
+
+    match write_failure {
+        Some(error) => Err(error),
+        None => watched.map_err(AppError::bridge),
+    }
 }
 
 fn build_state_watch_request(
@@ -266,8 +275,19 @@ pub(super) fn state_watch_reactive_unsupported_error() -> AppError {
     }
 }
 
-pub(super) fn app_error_to_bridge_error(error: AppError) -> bridge::proto::BridgeError {
-    let payload = error.payload;
+/// A watch callback can only return a `BridgeError`, so this keeps the write error itself
+/// for the caller to return once the watch call ends.
+pub(super) fn keep_write_failure(
+    failure: &mut Option<AppError>,
+    error: AppError,
+) -> bridge::proto::BridgeError {
+    let bridge_error = app_error_to_bridge_error(&error);
+    *failure = Some(error);
+    bridge_error
+}
+
+fn app_error_to_bridge_error(error: &AppError) -> bridge::proto::BridgeError {
+    let payload = &error.payload;
     let message = payload
         .get("error")
         .and_then(|error| error.get("message"))
