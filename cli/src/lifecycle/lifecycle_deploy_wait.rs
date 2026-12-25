@@ -1525,6 +1525,8 @@ struct BridgeDeployOptions<'a> {
     settings_root: Option<&'a Path>,
     skip_mod_load_order: bool,
     is_instance: bool,
+    /// The one settings file whose load order to edit, instead of every discovered one.
+    settings_file: Option<&'a Path>,
 }
 
 const RELEASE_REPOSITORY: &str = "tfoxy/spirectl";
@@ -1700,6 +1702,7 @@ fn deploy_bridge(
         options.settings_root,
         options.skip_mod_load_order,
         options.is_instance,
+        options.settings_file,
     )?;
 
     Ok(json!({
@@ -2570,6 +2573,7 @@ fn update_bridge_mod_load_order(
     settings_root: Option<&Path>,
     skip_mod_load_order: bool,
     is_instance: bool,
+    settings_file: Option<&Path>,
 ) -> Result<Value, AppError> {
     let install_platforms = bridge_install_platforms(&layout.game_path);
     let install_platform = match install_platforms.as_slice() {
@@ -2634,12 +2638,13 @@ fn update_bridge_mod_load_order(
         .map(absolute_lifecycle_path)
         .or_else(|| sts2_settings_root(config));
     let dependent_mod_ids = find_installed_spirectl_sts2_consumers(command_name, &layout.mods_dir)?;
-    let mut settings_paths = Vec::new();
-    if let Some(root) = root.as_deref() {
-        collect_settings_save_candidates(root, 0, &mut settings_paths);
-    }
-    settings_paths.sort();
-    settings_paths.dedup();
+    let settings_paths = match settings_file {
+        Some(path) => vec![path.to_path_buf()],
+        None => root
+            .as_deref()
+            .map(discover_settings_saves)
+            .unwrap_or_default(),
+    };
     let mut settings_reports = Vec::new();
     for settings_path in settings_paths {
         settings_reports.push(update_settings_mod_load_order(

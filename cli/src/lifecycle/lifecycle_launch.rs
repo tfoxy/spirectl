@@ -18,6 +18,7 @@ pub(crate) fn execute_game_install_bridge_json(
             settings_root: args.settings_root.as_deref(),
             skip_mod_load_order: args.skip_mod_load_order,
             is_instance: context.instance.is_some(),
+            settings_file: None,
         },
     )?;
     let endpoint_file = layout.mod_dir.join(crate::endpoint::ENDPOINT_FILE_NAME);
@@ -1042,11 +1043,8 @@ fn execute_game_launch_attempt_json(
     );
     let mod_loadout_restore =
         restore_prepared_mod_loadout(&mut prepared_mod_loadout, "game launch");
-    let _mod_loadout_post_exit_restore = schedule_prepared_mod_loadout_post_exit_restore(
-        &mut prepared_mod_loadout,
-        pid,
-        "game launch",
-    );
+    let _mod_loadout_post_exit_restore =
+        schedule_prepared_mod_loadout_post_exit_restore(&mut prepared_mod_loadout, pid);
     let child_status = child.try_wait().map_err(|source| {
         lifecycle_error(
             4,
@@ -1734,8 +1732,6 @@ struct PreparedModLoadoutFile {
     changed: bool,
     /// Written for this launch where no file existed: restoring it means removing it.
     created: bool,
-    /// The exit restore waits on the exit itself; the polling helper does not take this file.
-    requires_exit_event: bool,
     requested_enabled_ids: Vec<String>,
     effective_enabled_ids: Vec<String>,
     disabled_ids: Vec<String>,
@@ -1837,7 +1833,11 @@ fn prepare_launch_mod_loadout(
             .map(|root| root.join("default/1/settings.save"));
         let template = targets
             .iter()
-            .find(|target| Some(&target.0) == default_profile.as_ref())
+            .find(|target| {
+                default_profile
+                    .as_deref()
+                    .is_some_and(|path| same_settings_file(path, &target.0))
+            })
             .unwrap_or(&targets[0])
             .1
             .clone();
@@ -1891,16 +1891,12 @@ fn prepare_launch_mod_loadout(
             } else {
                 None
             };
-            // The polling helper covers only a discovered profile the allowlist changed.
-            let requires_exit_event =
-                !rewrite.changed || !candidates.paths.contains(&settings_path);
             prepared.settings_files.push(PreparedModLoadoutFile {
                 settings_path: settings_path.clone(),
                 backup_path,
                 temporary: config.game.mod_loadout.temporary,
                 changed: rewrite.changed,
                 created,
-                requires_exit_event,
                 requested_enabled_ids: plan.requested_enabled_ids.clone(),
                 effective_enabled_ids: rewrite.effective_enabled_ids,
                 disabled_ids: rewrite.disabled_ids,
@@ -1962,10 +1958,7 @@ fn resolve_client_profile(
     let listed = candidates
         .iter()
         .any(|candidate| same_settings_file(&path, candidate));
-    let explicit = !matches!(
-        config.game.mod_loadout.settings_file.trim(),
-        "" | "auto"
-    );
+    let explicit = configured_settings_file(config).is_some();
     let mut report = json!({
         "clientId": client_id,
         "settingsFile": path.display().to_string(),
@@ -2113,7 +2106,7 @@ fn find_wrapped_game(
 }
 
 /// Restores the loadout of a launch that failed after preparing it, and reports that in the error.
-/// A game that is still running also gets the exit helpers: it saves its settings on the way out.
+/// A game that is still running also gets the exit watchers: it saves its settings on the way out.
 fn restore_mod_loadout_after_failed_launch(
     error: &mut AppError,
     prepared: &mut Option<PreparedModLoadout>,
@@ -2123,18 +2116,15 @@ fn restore_mod_loadout_after_failed_launch(
     let spawned = child.map(|child| (child.id(), matches!(child.try_wait(), Ok(Some(_)))));
     let restore = restore_prepared_mod_loadout(prepared, "game launch");
     attach_mod_loadout_restore_to_error(error, restore);
-    // Behind a wrapper the game can outlive the process that was spawned.
-    let wrapped = prepared
+    // Behind a wrapper the game can outlive the process that was spawned. Once that has exited, its
+    // pid is free for another process, so only a matched game is left to wait on.
+    let game_matched = prepared
         .as_ref()
-        .is_some_and(|prepared| prepared.wrapped_game.is_some());
+        .is_some_and(|prepared| matches!(prepared.wrapped_game, Some(Ok(_))));
     if let Some((pid, exited)) = spawned
-        && (wrapped || !exited)
+        && (game_matched || !exited)
     {
-        for file in prepared.iter_mut().flat_map(|p| &mut p.settings_files) {
-            file.requires_exit_event = true;
-        }
-        let post_exit =
-            schedule_prepared_mod_loadout_post_exit_restore(prepared, pid, "game launch");
+        let post_exit = schedule_prepared_mod_loadout_post_exit_restore(prepared, pid);
         if !post_exit.is_null() {
             error.payload["modLoadoutPostExitRestore"] = post_exit;
         }
@@ -2150,30 +2140,41 @@ fn restore_mod_loadout_after_failed_launch(
 fn schedule_prepared_mod_loadout_post_exit_restore(
     prepared: &mut Option<PreparedModLoadout>,
     pid: u32,
-    command_name: &str,
 ) -> Value {
     let Some(prepared) = prepared.as_mut() else {
         return Value::Null;
     };
-    // The processes an exit event is awaited from; the polling helper watches the spawned one.
-    let game = match &prepared.wrapped_game {
-        None => Ok(std::slice::from_ref(&pid)),
-        Some(Ok(pids)) => Ok(pids.as_slice()),
-        Some(Err(reason)) => Err(reason.as_str()),
+    // The matched game processes behind a wrapper, else the spawned process. A wrapper with no
+    // matched game is still waited on: it is the only process left to tie the cleanup to.
+    let spawned = std::slice::from_ref(&pid);
+    let watched = match &prepared.wrapped_game {
+        None => WatchedExit::Game(spawned),
+        Some(Ok(pids)) => WatchedExit::Game(pids),
+        Some(Err(detail)) => WatchedExit::Wrapper(spawned, detail),
     };
     let mut reports = Vec::new();
     for file in &mut prepared.settings_files {
         let report = file.post_exit_restore.clone().unwrap_or_else(|| {
             let path = file.settings_path.as_path();
-            match &file.backup_path {
-                _ if file.created && file.temporary => {
-                    schedule_post_exit_event(ExitAction::Remove(path), game)
+            let action = match &file.backup_path {
+                _ if !file.temporary => {
+                    return json!({
+                        "status": "not_requested",
+                        "reason": "temporary_disabled",
+                        "settingsFile": path.display().to_string()
+                    });
                 }
-                Some(backup) if file.temporary && file.requires_exit_event => {
-                    schedule_post_exit_event(ExitAction::Restore { path, backup }, game)
+                _ if file.created => ExitAction::Remove(path),
+                Some(backup) => ExitAction::Restore { path, backup },
+                None => {
+                    return json!({
+                        "status": "not_needed",
+                        "reason": "no_backup",
+                        "settingsFile": path.display().to_string()
+                    });
                 }
-                _ => schedule_mod_loadout_post_exit_restore(file, pid, command_name),
-            }
+            };
+            schedule_post_exit_event(action, watched)
         });
         file.post_exit_restore = Some(report.clone());
         reports.push(report);
@@ -2181,34 +2182,45 @@ fn schedule_prepared_mod_loadout_post_exit_restore(
     mod_loadout_restore_report(reports)
 }
 
+/// The processes whose exit the cleanup of a settings file waits for.
+#[derive(Clone, Copy)]
+enum WatchedExit<'a> {
+    Game(&'a [u32]),
+    /// The launch wrapper, and why no game process was found behind it.
+    Wrapper(&'a [u32], &'a str),
+}
+
 /// Cleans a settings file up again once the game has exited, since the game saves its settings
-/// during shutdown. It waits on the exit itself; without such an event, or without a game process
-/// to wait on, the cleanup already made is the only one.
-fn schedule_post_exit_event(action: ExitAction<'_>, game: Result<&[u32], &str>) -> Value {
+/// during shutdown. It waits on the exit itself; without such an event the cleanup already made is
+/// the only one.
+fn schedule_post_exit_event(action: ExitAction<'_>, watched: WatchedExit<'_>) -> Value {
     let (name, path, backup) = match action {
         ExitAction::Remove(path) => ("remove", path, None),
         ExitAction::Restore { path, backup } => ("restore", path, Some(backup)),
     };
-    let mut report = match game.map(|pids| (pids, spawn_after_exit(action, pids))) {
-        Ok((pids, Ok(watcher_pid))) => json!({
+    let (watching, pids, not_found) = match watched {
+        WatchedExit::Game(pids) => ("game", pids, None),
+        WatchedExit::Wrapper(pids, detail) => ("wrapper", pids, Some(detail)),
+    };
+    let mut report = match spawn_after_exit(action, pids) {
+        Ok(watcher_pid) => json!({
             "status": "scheduled",
-            "action": name,
-            "pids": pids,
             "watcherPid": watcher_pid
         }),
-        Ok((pids, Err(source))) => json!({
+        Err(source) => json!({
             "status": "unsupported",
-            "pids": pids,
             "error": source.to_string(),
             "message": "This settings file is cleaned up now only; the game may write it again when it exits."
         }),
-        Err(reason) => json!({
-            "status": "not_scheduled",
-            "reason": "game_process_not_found",
-            "error": reason,
-            "message": "This settings file is cleaned up now only; no game process was found to wait on."
-        }),
     };
+    report["action"] = json!(name);
+    report["pid"] = json!(pids.first());
+    report["pids"] = json!(pids);
+    report["watching"] = json!(watching);
+    if let Some(detail) = not_found {
+        report["reason"] = json!("game_process_not_found");
+        report["detail"] = json!(detail);
+    }
     report["settingsFile"] = json!(path.display().to_string());
     if let Some(backup) = backup {
         report["backupPath"] = json!(backup.display().to_string());
@@ -2393,180 +2405,10 @@ fn spawn_after_exit(_action: ExitAction<'_>, _pids: &[u32]) -> std::io::Result<u
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
-#[cfg(unix)]
-fn schedule_mod_loadout_post_exit_restore(
-    prepared: &PreparedModLoadoutFile,
-    pid: u32,
-    _command_name: &str,
-) -> Value {
-    if !prepared.temporary {
-        return json!({
-            "status": "not_requested",
-            "reason": "temporary_disabled",
-            "settingsFile": prepared.settings_path.display().to_string()
-        });
-    }
-    if !prepared.changed {
-        return json!({
-            "status": "not_needed",
-            "reason": "settings_unchanged",
-            "settingsFile": prepared.settings_path.display().to_string()
-        });
-    }
-    let Some(backup_path) = prepared.backup_path.as_ref() else {
-        return json!({
-            "status": "not_needed",
-            "reason": "no_backup",
-            "settingsFile": prepared.settings_path.display().to_string()
-        });
-    };
-
-    let script = r#"while kill -0 "$1" 2>/dev/null; do
-  sleep 1
-done
-if [ -f "$2" ]; then
-  cp "$2" "$3"
-fi
-"#;
-    let mut command = Command::new("sh");
-    command
-        .arg("-c")
-        .arg(script)
-        .arg("spirectl-mod-loadout-post-exit-restore")
-        .arg(pid.to_string())
-        .arg(backup_path)
-        .arg(&prepared.settings_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    unsafe {
-        command.pre_exec(|| {
-            unsafe extern "C" {
-                fn setsid() -> i32;
-            }
-
-            if setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-
-            Ok(())
-        });
-    }
-
-    match command.spawn() {
-        Ok(child) => json!({
-            "status": "scheduled",
-            "pid": pid,
-            "watcherPid": child.id(),
-            "settingsFile": prepared.settings_path.display().to_string(),
-            "backupPath": backup_path.display().to_string()
-        }),
-        Err(source) => json!({
-            "status": "failed",
-            "pid": pid,
-            "settingsFile": prepared.settings_path.display().to_string(),
-            "backupPath": backup_path.display().to_string(),
-            "error": source.to_string()
-        }),
-    }
-}
-
-/// Windows counterpart of the detached `sh` watcher: a background PowerShell
-/// that waits for the game to exit and then puts the saved `settings.save` back.
-#[cfg(windows)]
-fn schedule_mod_loadout_post_exit_restore(
-    prepared: &PreparedModLoadoutFile,
-    pid: u32,
-    _command_name: &str,
-) -> Value {
-    use std::os::windows::process::CommandExt;
-
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-
-    if !prepared.temporary {
-        return json!({
-            "status": "not_requested",
-            "reason": "temporary_disabled",
-            "settingsFile": prepared.settings_path.display().to_string()
-        });
-    }
-    if !prepared.changed {
-        return json!({
-            "status": "not_needed",
-            "reason": "settings_unchanged",
-            "settingsFile": prepared.settings_path.display().to_string()
-        });
-    }
-    let Some(backup_path) = prepared.backup_path.as_ref() else {
-        return json!({
-            "status": "not_needed",
-            "reason": "no_backup",
-            "settingsFile": prepared.settings_path.display().to_string()
-        });
-    };
-
-    // Paths are passed through PowerShell variables (single-quoted, with '
-    // doubled) so spaces and quotes in an install path cannot break the script.
-    let script = format!(
-        "$backup = '{}'; $settings = '{}'; Wait-Process -Id {} -ErrorAction SilentlyContinue; if (Test-Path -LiteralPath $backup) {{ Copy-Item -LiteralPath $backup -Destination $settings -Force }}",
-        powershell_single_quote(&backup_path.display().to_string()),
-        powershell_single_quote(&prepared.settings_path.display().to_string()),
-        pid
-    );
-
-    let mut command = Command::new("powershell");
-    command
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-
-    match command.spawn() {
-        Ok(child) => json!({
-            "status": "scheduled",
-            "pid": pid,
-            "watcherPid": child.id(),
-            "settingsFile": prepared.settings_path.display().to_string(),
-            "backupPath": backup_path.display().to_string()
-        }),
-        Err(source) => json!({
-            "status": "failed",
-            "pid": pid,
-            "settingsFile": prepared.settings_path.display().to_string(),
-            "backupPath": backup_path.display().to_string(),
-            "error": source.to_string()
-        }),
-    }
-}
-
 /// Escape a value for a PowerShell single-quoted string literal.
 #[cfg(windows)]
 fn powershell_single_quote(value: &str) -> String {
     value.replace('\'', "''")
-}
-
-#[cfg(not(any(unix, windows)))]
-fn schedule_mod_loadout_post_exit_restore(
-    prepared: &PreparedModLoadoutFile,
-    pid: u32,
-    _command_name: &str,
-) -> Value {
-    if !prepared.temporary || prepared.backup_path.is_none() {
-        return json!({
-            "status": "not_needed",
-            "settingsFile": prepared.settings_path.display().to_string()
-        });
-    }
-
-    json!({
-        "status": "unsupported",
-        "pid": pid,
-        "settingsFile": prepared.settings_path.display().to_string(),
-        "backupPath": prepared.backup_path.as_ref().map(|path| path.display().to_string()),
-        "message": "Post-exit temporary mod loadout restore is not supported on this platform."
-    })
 }
 
 fn launch_mod_loadout_json(

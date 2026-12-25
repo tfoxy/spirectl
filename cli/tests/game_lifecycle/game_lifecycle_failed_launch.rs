@@ -228,14 +228,6 @@ async fn game_launch_that_fails_after_attaching_restores_again_when_the_game_exi
             .filter_map(|file| file["watcherPid"].as_u64())
             .collect::<Vec<_>>();
         assert!(!watchers.is_empty(), "{error}");
-        // A failed launch never goes to the helper that polls the game's pid.
-        for watcher in &watchers {
-            let command = fs::read(format!("/proc/{watcher}/cmdline")).expect("watcher cmdline");
-            assert!(
-                !String::from_utf8_lossy(&command).contains("mod-loadout-post-exit-restore"),
-                "existing: {existing}; {error}"
-            );
-        }
         let exits = watchers.into_iter().map(pidfd).collect::<Vec<_>>();
 
         send_line(&release_writer);
@@ -271,8 +263,61 @@ fn game_launch_attach_failure_reports_the_uncovered_client_profile() {
     assert!(!rig.client_profile.exists());
 }
 
+/// A wrapper that has already exited is not waited on: its pid can by then name another process.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn game_launch_that_fails_after_its_wrapper_left_without_a_game_waits_on_nothing() {
+    let rig = FailedLaunchRig::new();
+    let wrapper = write_executable_script(
+        rig.game_dir.path(),
+        "wrapper.sh",
+        "#!/usr/bin/env bash\nexit 0\n",
+    );
+    let config = wrapped_config(&rig, &wrapper, "spirectlbridge");
+    write_settings_save(
+        &rig.default_profile,
+        &[
+            ("spirectlbridge", true, "mods_directory"),
+            ("other", true, "mods_directory"),
+        ],
+    );
+    let original_default = fs::read(&rig.default_profile).unwrap();
+
+    // The bridge answers, so the launch fails on the stability check, which is not retried.
+    let listener = UnixListener::bind(&rig.socket_path).expect("bind unix listener");
+    let server = ipc_bridge_support::spawn_unix_bridge_service(
+        listener,
+        StubBridgeGrpcService::new(MockScenario::MainMenu),
+    );
+    let (rig, error) = tokio::task::spawn_blocking(move || {
+        let error = rig.launch_error(
+            config.path(),
+            &[
+                "--timeout-ms",
+                "5000",
+                "--interval-ms",
+                "5",
+                "--verify-stable-ms",
+                "5000",
+            ],
+        );
+        (rig, error)
+    })
+    .await
+    .expect("join launch task");
+    server.abort();
+
+    assert!(error["modLoadoutRestore"].is_object(), "{error}");
+    assert_eq!(
+        fs::read(&rig.default_profile).unwrap(),
+        original_default,
+        "{error}"
+    );
+    assert!(error.get("modLoadoutPostExitRestore").is_none(), "{error}");
+}
+
 /// A wrapper that starts the game as a process of its own and leaves before the game saves its
-/// client profile. The game keeps running until the test lets it quit.
+/// profiles. The game keeps running until the test lets it quit.
 #[cfg(target_os = "linux")]
 struct WrappedGame {
     /// The wrapper's pid, once the game is running under the game executable's name.
@@ -298,8 +343,9 @@ impl WrappedGame {
         fs::write(
             rig.path("game-body.sh"),
             format!(
-                "echo up >\"{dir}/up\"\nread -r -t 60 _ <>\"{dir}/quit\"\nprintf 'shutdown settings' >\"{profile}\"\necho saved >\"{dir}/saved\"\n",
+                "echo up >\"{dir}/up\"\nread -r -t 60 _ <>\"{dir}/quit\"\nprintf 'shutdown settings' >\"{profile}\"\nprintf 'shutdown settings' >\"{default}\"\necho saved >\"{dir}/saved\"\n",
                 profile = rig.client_profile.display(),
+                default = rig.default_profile.display(),
             ),
         )
         .expect("write game body");
@@ -364,6 +410,15 @@ async fn game_launch_behind_a_wrapper_cleans_up_when_the_game_exits() {
             write_settings_save(&rig.client_profile, mods);
         }
         let original = fs::read(&rig.client_profile).ok();
+        // Either allowlist disables one of these, so the discovered profile is always rewritten.
+        write_settings_save(
+            &rig.default_profile,
+            &[
+                ("spirectlbridge", true, "mods_directory"),
+                ("other", true, "mods_directory"),
+            ],
+        );
+        let original_default = fs::read(&rig.default_profile).unwrap();
         let enabled = if attaches { "spirectlbridge" } else { "other" };
         let (game, config) = WrappedGame::configure(&rig, enabled, attaches);
         let socket_path = rig.socket_path.clone();
@@ -440,32 +495,69 @@ async fn game_launch_behind_a_wrapper_cleans_up_when_the_game_exits() {
             original,
             "{case}; {output}"
         );
+        assert_eq!(
+            fs::read(&rig.default_profile).unwrap(),
+            original_default,
+            "{case}; {output}"
+        );
+        for report in &reports {
+            assert_eq!(report["status"], "scheduled", "{case}; {output}");
+            assert_eq!(report["watching"], "game", "{case}; {output}");
+            assert_eq!(report["pid"], report["pids"][0], "{case}; {output}");
+        }
     }
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn game_launch_behind_a_wrapper_reports_a_game_it_cannot_find() {
+fn game_launch_behind_a_wrapper_waits_on_it_when_it_finds_no_game() {
     let rig = FailedLaunchRig::new();
+    let [leave, saved] = ["leave", "saved"].map(|name| open_fifo(&rig.path(name)));
+    // No process here runs under the game executable's name.
     let wrapper = write_executable_script(
         rig.game_dir.path(),
         "wrapper.sh",
-        "#!/usr/bin/env bash\nexit 0\n",
+        &format!(
+            "#!/usr/bin/env bash\nread -r -t 60 _ <>\"{dir}/leave\"\nprintf 'shutdown settings' >\"{client}\"\nprintf 'shutdown settings' >\"{default}\"\necho saved >\"{dir}/saved\"\n",
+            dir = rig.game_dir.path().display(),
+            client = rig.client_profile.display(),
+            default = rig.default_profile.display(),
+        ),
     );
     let config = wrapped_config(&rig, &wrapper, "other");
+    let original_default = fs::read(&rig.default_profile).unwrap();
 
     let (succeeded, output) = rig.launch(config.path(), &[]);
 
     assert!(succeeded, "{output}");
-    let client = exit_reports(&output["modLoadout"])
-        .into_iter()
-        .find(|file| file["path"] == rig.client_profile.display().to_string())
-        .expect("the client profile's report");
-    assert_eq!(client["restore"]["status"], "removed", "{output}");
-    assert_eq!(client["postExitRestore"]["status"], "not_scheduled");
-    assert_eq!(
-        client["postExitRestore"]["reason"],
-        "game_process_not_found"
-    );
+    let files = exit_reports(&output["modLoadout"]);
+    assert_eq!(files.len(), 2, "{output}");
+    let mut exits = Vec::new();
+    for file in &files {
+        let post_exit = &file["postExitRestore"];
+        assert_eq!(post_exit["status"], "scheduled", "{output}");
+        assert_eq!(post_exit["watching"], "wrapper", "{output}");
+        assert_eq!(post_exit["reason"], "game_process_not_found", "{output}");
+        assert_eq!(post_exit["pid"], output["launch"]["pid"], "{output}");
+        exits.push(pidfd(post_exit["watcherPid"].as_u64().expect("watcher pid")));
+    }
     assert!(!rig.client_profile.exists());
+    for exit in &exits {
+        assert!(
+            !readable_within(exit, 200),
+            "cleanup ran while the wrapper was running; {output}"
+        );
+    }
+
+    send_line(&leave);
+    assert_eq!(read_fifo_line(&saved, "the wrapper to save"), "saved");
+    for exit in &exits {
+        wait_readable(exit, "an exit watcher");
+    }
+    assert!(!rig.client_profile.exists(), "{output}");
+    assert_eq!(
+        fs::read(&rig.default_profile).unwrap(),
+        original_default,
+        "{output}"
+    );
 }

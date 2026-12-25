@@ -331,7 +331,7 @@ fn bridge_mod_load_order_linuxbsd_is_native_and_preserves_existing_profile() {
     config.game.user_dir = Some(target.display().to_string());
 
     let report = with_xdg_data_home(&host, || {
-        update_bridge_mod_load_order(&config, "test", &layout, None, false, false)
+        update_bridge_mod_load_order(&config, "test", &layout, None, false, false, None)
     })
     .unwrap();
 
@@ -361,7 +361,15 @@ fn bridge_mod_load_order_foreign_install_does_not_read_home_profile() {
     // Invalid JSON makes an accidental read fail instead of silently passing.
     fs::write(&settings_path, "do not read the CLI host profile").unwrap();
     let report = with_fake_profile_home(home.path(), || {
-        update_bridge_mod_load_order(&AppConfig::default(), "test", &layout, None, false, false)
+        update_bridge_mod_load_order(
+            &AppConfig::default(),
+            "test",
+            &layout,
+            None,
+            false,
+            false,
+            None,
+        )
     })
     .unwrap();
     assert_eq!(report["status"], "skipped");
@@ -407,6 +415,7 @@ fn bridge_mod_load_order_settings_root_searches_only_explicit_profile() {
             Some(profiles.path()),
             false,
             false,
+            None,
         )
     })
     .unwrap();
@@ -448,9 +457,16 @@ fn bridge_mod_load_order_skip_takes_precedence_over_settings_root_and_seeding() 
         },
         ..Default::default()
     };
-    let report =
-        update_bridge_mod_load_order(&config, "test", &layout, Some(profiles.path()), true, false)
-            .unwrap();
+    let report = update_bridge_mod_load_order(
+        &config,
+        "test",
+        &layout,
+        Some(profiles.path()),
+        true,
+        false,
+        None,
+    )
+    .unwrap();
     assert_eq!(report["status"], "skipped");
     assert_eq!(report["reason"], "requested");
     assert_eq!(report["seededSettings"]["reason"], "requested");
@@ -484,7 +500,7 @@ fn bridge_mod_load_order_foreign_install_honors_explicit_user_dir() {
         ..Default::default()
     };
     let report = with_fake_profile_home(home.path(), || {
-        update_bridge_mod_load_order(&config, "test", &layout, None, false, false)
+        update_bridge_mod_load_order(&config, "test", &layout, None, false, false, None)
     })
     .unwrap();
     assert_eq!(report["status"], "completed");
@@ -519,7 +535,7 @@ fn bridge_mod_load_order_foreign_install_does_not_seed_explicit_user_dir() {
     };
 
     let report = with_fake_profile_home(home.path(), || {
-        update_bridge_mod_load_order(&config, "test", &layout, None, false, false)
+        update_bridge_mod_load_order(&config, "test", &layout, None, false, false, None)
     })
     .unwrap();
 
@@ -554,7 +570,15 @@ fn bridge_mod_load_order_missing_game_path_keeps_default_profile_search() {
     write_settings_save(&host_settings, &[("consumer", true, "mods_directory")]);
 
     let report = with_fake_profile_home(home.path(), || {
-        update_bridge_mod_load_order(&AppConfig::default(), "test", &layout, None, false, false)
+        update_bridge_mod_load_order(
+            &AppConfig::default(),
+            "test",
+            &layout,
+            None,
+            false,
+            false,
+            None,
+        )
     })
     .unwrap();
 
@@ -675,7 +699,15 @@ fn bridge_mod_load_order_local_and_mixed_layouts_keep_default_profile_search() {
             .join(".local/share/SlayTheSpire2/steam/123/settings.save");
         write_settings_save(&settings_path, &[("consumer", true, "mods_directory")]);
         let report = with_fake_profile_home(home.path(), || {
-            update_bridge_mod_load_order(&AppConfig::default(), "test", &layout, None, false, false)
+            update_bridge_mod_load_order(
+                &AppConfig::default(),
+                "test",
+                &layout,
+                None,
+                false,
+                false,
+                None,
+            )
         })
         .unwrap();
         assert_eq!(report["status"], "completed");
@@ -906,7 +938,8 @@ fn launch_allowlist_after_install_updates_and_restores_all_auto_profiles() {
             "auto".to_string()
         };
         let installed =
-            update_bridge_mod_load_order(&config, "test", &layout, None, false, false).unwrap();
+            update_bridge_mod_load_order(&config, "test", &layout, None, false, false, None)
+                .unwrap();
         assert_eq!(installed["settingsFiles"].as_array().unwrap().len(), 2);
         let originals = [&default, &steam].map(|path| fs::read(path).unwrap());
         let plan = resolve_launch_mod_loadout_plan(&config, &[]);
@@ -979,14 +1012,29 @@ fn launch_allowlist_post_exit_restores_every_profile() {
         fs::write(path, "shutdown settings").unwrap();
     }
     let mut child = Command::new("sleep").arg("30").spawn().unwrap();
-    let scheduled =
-        schedule_prepared_mod_loadout_post_exit_restore(&mut prepared, child.id(), "test");
+    let scheduled = schedule_prepared_mod_loadout_post_exit_restore(&mut prepared, child.id());
     child.kill().unwrap();
     child.wait().unwrap();
-    assert_eq!(scheduled["status"], "scheduled");
+    // Only Linux and Windows have an exit event to wait on.
+    let status = if cfg!(target_os = "linux") {
+        "scheduled"
+    } else {
+        "unsupported"
+    };
+    assert_eq!(scheduled["status"], status);
     let report = launch_mod_loadout_json(&plan, prepared.as_ref(), Value::Null, None);
     for file in report["settingsFiles"].as_array().unwrap() {
-        assert_eq!(file["postExitRestore"]["status"], "scheduled");
+        let post_exit = &file["postExitRestore"];
+        assert_eq!(post_exit["status"], status);
+        assert_eq!(post_exit["watching"], "game");
+        assert_eq!(post_exit["pid"], child.id());
+        assert_eq!(post_exit["pids"], json!([child.id()]));
+    }
+    if !cfg!(target_os = "linux") {
+        for path in &paths {
+            assert_eq!(fs::read_to_string(path).unwrap(), "shutdown settings");
+        }
+        return;
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     while paths
@@ -1000,6 +1048,120 @@ fn launch_allowlist_post_exit_restores_every_profile() {
     for (path, original) in paths.iter().zip(&originals) {
         assert_eq!(fs::read(path).unwrap(), *original);
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn launch_reads_the_settings_root_of_the_games_environment() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut config, layout, _) = workshop_loadout_test_install(root.path());
+    write_workshop_test_manifest(root.path(), "100/Excluded.json", "Excluded");
+    let [cli, game] = ["cli", "game"].map(|name| root.path().join(name));
+    let [cli_profile, game_profile] =
+        [&cli, &game].map(|data| data.join("SlayTheSpire2/default/1/settings.save"));
+    for path in [&cli_profile, &game_profile] {
+        write_settings_save(path, &[("spirectlbridge", true, "mods_directory")]);
+    }
+    let cli_bytes = fs::read(&cli_profile).unwrap();
+    config.game.mod_loadout.settings_file = "auto".to_string();
+    config
+        .game
+        .launch_env
+        .insert("XDG_DATA_HOME".to_string(), game.display().to_string());
+
+    with_xdg_data_home(&cli, || {
+        let plan = resolve_launch_mod_loadout_plan(&config, &[]);
+        let prepared = prepare_launch_mod_loadout(&config, &layout, &plan, "test", false).unwrap();
+        let report = launch_mod_loadout_json(&plan, prepared.as_ref(), Value::Null, None);
+        assert_eq!(report["settingsFile"], game_profile.display().to_string());
+        assert!(enabled_mods(&game_profile).contains(&("Excluded".to_string(), false)));
+        assert_eq!(fs::read(&cli_profile).unwrap(), cli_bytes);
+
+        // `game.userDir` is what the game gets, whatever `launchEnv` says.
+        let user_dir = root.path().join("user");
+        config.game.user_dir = Some(user_dir.display().to_string());
+        assert_eq!(
+            sts2_settings_root(&config),
+            Some(user_dir.join("SlayTheSpire2"))
+        );
+    });
+}
+
+/// Bytes no rewrite produces, so a restore is told apart from a rewrite back to the same values.
+#[cfg(unix)]
+fn compact_settings_bytes(path: &Path) -> Vec<u8> {
+    let settings = read_settings_save_json(path, "test").unwrap();
+    let bytes = serde_json::to_vec(&settings).unwrap();
+    fs::write(path, &bytes).unwrap();
+    bytes
+}
+
+#[cfg(unix)]
+#[test]
+fn launch_symlinked_settings_file_stays_a_link_through_rewrite_and_restore() {
+    let root = tempfile::tempdir().unwrap();
+    let (config, layout, _) = workshop_loadout_test_install(root.path());
+    write_workshop_test_manifest(root.path(), "100/Excluded.json", "Excluded");
+    let link = PathBuf::from(&config.game.mod_loadout.settings_file);
+    let target = root.path().join("store/kept.save");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::rename(&link, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let original = compact_settings_bytes(&target);
+
+    let plan = resolve_launch_mod_loadout_plan(&config, &[]);
+    let mut prepared = prepare_launch_mod_loadout(&config, &layout, &plan, "test", false).unwrap();
+    assert_eq!(fs::read_link(&link).unwrap(), target);
+    assert!(enabled_mods(&target).contains(&("Excluded".to_string(), false)));
+
+    restore_prepared_mod_loadout(&mut prepared, "test");
+    assert_eq!(fs::read_link(&link).unwrap(), target);
+    assert_eq!(fs::read(&target).unwrap(), original);
+    let report = launch_mod_loadout_json(&plan, prepared.as_ref(), Value::Null, None);
+    assert_eq!(report["settingsFile"], link.display().to_string());
+}
+
+#[cfg(unix)]
+#[test]
+fn launch_discovered_aliases_of_one_settings_file_are_backed_up_and_rewritten_once() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut config, layout, _) = workshop_loadout_test_install(root.path());
+    write_workshop_test_manifest(root.path(), "100/Excluded.json", "Excluded");
+    let user_dir = root.path().join("user");
+    let alias = user_dir.join("SlayTheSpire2/default/1/settings.save");
+    let target = user_dir.join("SlayTheSpire2/steam/1/settings.save");
+    write_settings_save(&target, &[("spirectlbridge", true, "mods_directory")]);
+    fs::create_dir_all(alias.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &alias).unwrap();
+    config.game.user_dir = Some(user_dir.display().to_string());
+    config.game.mod_loadout.settings_file = "auto".to_string();
+    let original = compact_settings_bytes(&target);
+
+    let plan = resolve_launch_mod_loadout_plan(&config, &[]);
+    let mut prepared = prepare_launch_mod_loadout(&config, &layout, &plan, "test", false).unwrap();
+    let report = launch_mod_loadout_json(&plan, prepared.as_ref(), Value::Null, None);
+    let files = report["settingsFiles"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    // The path discovery found, not what it points at.
+    assert_eq!(files[0]["path"], alias.display().to_string());
+    let backups = [&alias, &target]
+        .into_iter()
+        .flat_map(|path| fs::read_dir(path.parent().unwrap()).unwrap())
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy().contains("spirectl-backup")
+        })
+        .count();
+    assert_eq!(backups, 1);
+
+    restore_prepared_mod_loadout(&mut prepared, "test");
+    assert_eq!(fs::read_link(&alias).unwrap(), target);
+    assert_eq!(fs::read(&target).unwrap(), original);
+
+    // The bridge install discovers the same single file.
+    let installed =
+        update_bridge_mod_load_order(&config, "test", &layout, None, false, false, None).unwrap();
+    assert_eq!(installed["settingsFiles"].as_array().unwrap().len(), 1);
 }
 
 /// An allowlist launch in a disposable user dir holding only `default/1`.
@@ -1124,7 +1286,7 @@ fn launch_persistent_loadout_keeps_a_created_client_profile() {
     let (_, prepared) = rig.prepare(&["-clientId=2"]);
     let mut prepared = prepared.unwrap();
     restore_prepared_mod_loadout(&mut prepared, "test");
-    let scheduled = schedule_prepared_mod_loadout_post_exit_restore(&mut prepared, 0, "test");
+    let scheduled = schedule_prepared_mod_loadout_post_exit_restore(&mut prepared, 0);
     assert_eq!(scheduled["status"], "not_requested");
     assert!(rig.profile(2).is_file());
 }
@@ -1217,15 +1379,15 @@ fn launch_client_profile_preparation_failure_rolls_every_profile_back() {
     assert_eq!(restores[1]["status"], "removed");
 }
 
-/// Schedules the exit helpers for a stand-in game, writes `path` as the game would while shutting
-/// down, then ends it and waits for the helpers.
+/// Schedules the exit watchers for a stand-in game, writes `path` as the game would while shutting
+/// down, then ends it and waits for the watchers.
 #[cfg(target_os = "linux")]
 fn rewrite_at_shutdown(prepared: &mut Option<PreparedModLoadout>, path: &Path) -> Value {
     unsafe extern "C" {
         fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
     }
     let mut game = Command::new("sleep").arg("30").spawn().unwrap();
-    let scheduled = schedule_prepared_mod_loadout_post_exit_restore(prepared, game.id(), "test");
+    let scheduled = schedule_prepared_mod_loadout_post_exit_restore(prepared, game.id());
     fs::write(path, "shutdown settings").unwrap();
     // One file is reported bare, several under `settingsFiles`.
     let files = scheduled["settingsFiles"]
@@ -1278,7 +1440,6 @@ fn launch_matching_client_profile_is_put_back_after_attach_and_after_exit() {
 
         let post_exit = rewrite_at_shutdown(&mut prepared, &path);
         assert_eq!(fs::read(&path).unwrap(), original, "client {client}");
-        // Restored by the watcher that waits on the exit, not by the polling helper.
         assert_eq!(post_exit["action"], "restore", "{post_exit}");
 
         let report = launch_mod_loadout_json(&plan, prepared.as_ref(), restore, None);
@@ -1287,6 +1448,9 @@ fn launch_matching_client_profile_is_put_back_after_attach_and_after_exit() {
             assert_eq!(file["changed"], false, "{file}");
             let is_client = file["path"] == path.display().to_string();
             assert_eq!(file["backupPath"].is_string(), is_client, "{file}");
+            // Nothing to put back where nothing was backed up.
+            let status = if is_client { "scheduled" } else { "not_needed" };
+            assert_eq!(file["postExitRestore"]["status"], status, "{file}");
         }
     }
 }
@@ -1309,7 +1473,7 @@ fn launch_client_profile_without_a_mod_list_is_restored_on_the_exit_event() {
     assert_eq!(post_exit["action"], "restore", "{post_exit}");
 }
 
-/// Both exit helpers: the event-driven removal of a created file and the restore of an existing one.
+/// Both exit actions: the event-driven removal of a created file and the restore of an existing one.
 #[cfg(target_os = "linux")]
 #[test]
 fn launch_client_profile_rewritten_at_shutdown_is_cleaned_up_after_exit() {
@@ -1438,6 +1602,7 @@ fn launch_auto_install_preserves_seed_copy_before_allowlist_discovery() {
                     "version": expected_bridge_semver("test").unwrap(),
                     "modLoadOrder": update_bridge_mod_load_order(
                         &config, "test", &layout, None, false, false,
+                        None,
                     ).unwrap(),
                 }))
             } else {
@@ -2548,7 +2713,7 @@ fn user_dir_seed_skips_existing_steam_or_default_profile() {
         config.instances.symlink_user_data_dirs = vec!["shared-cache".to_string()];
         let layout = mod_load_order_test_layout(&dir.path().join("game"));
         let report = with_xdg_data_home(&host, || {
-            update_bridge_mod_load_order(&config, "test", &layout, None, false, false)
+            update_bridge_mod_load_order(&config, "test", &layout, None, false, false, None)
         })
         .unwrap();
         assert_eq!(report["seededSettings"]["status"], "skipped");
@@ -2576,7 +2741,8 @@ fn user_dir_seed_opt_out_skips_empty_directory_and_settings_discovery() {
     let layout = mod_load_order_test_layout(&dir.path().join("game"));
     let report = with_xdg_data_home(&host, || {
         let report =
-            update_bridge_mod_load_order(&config, "test", &layout, None, false, false).unwrap();
+            update_bridge_mod_load_order(&config, "test", &layout, None, false, false, None)
+                .unwrap();
         assert!(
             sts2_mod_settings_save_candidates(&config, "test", false)
                 .unwrap()
@@ -2638,7 +2804,7 @@ fn user_dir_seed_reports_missing_or_empty_source_profile() {
         config.game.user_dir = Some(target.display().to_string());
         let layout = mod_load_order_test_layout(&dir.path().join("game"));
         let report = with_xdg_data_home(&host, || {
-            update_bridge_mod_load_order(&config, "test", &layout, None, false, false)
+            update_bridge_mod_load_order(&config, "test", &layout, None, false, false, None)
         })
         .unwrap();
         assert_eq!(report["seededSettings"]["status"], "skipped");
@@ -2689,7 +2855,7 @@ fn instance_seed_ignores_plain_user_dir_guards_for_existing_profile() {
     config.game.seed_user_dir = false;
     let layout = mod_load_order_test_layout(&dir.path().join("game"));
     let report = with_xdg_data_home(&host, || {
-        update_bridge_mod_load_order(&config, "test", &layout, None, false, true)
+        update_bridge_mod_load_order(&config, "test", &layout, None, false, true, None)
     })
     .unwrap();
     assert_eq!(report["seededSettings"]["fileCount"], 2);

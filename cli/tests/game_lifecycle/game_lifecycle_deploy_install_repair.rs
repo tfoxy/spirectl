@@ -608,6 +608,110 @@ exit 1
     server.abort();
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn game_launch_bridge_repair_edits_only_the_selected_settings_file() {
+    let rig = FailedLaunchRig::new();
+    let fake_bin_dir = rig.path("fake-bin");
+    fs::create_dir_all(&fake_bin_dir).expect("fake bin dir");
+    write_fake_dotnet(&fake_bin_dir);
+    // No bridge is deployed, so launch installs it, ahead of a mod that depends on it.
+    fs::remove_dir_all(rig.path("mods/spirectlbridge")).expect("remove bridge");
+    fs::create_dir_all(rig.path("mods/consumer")).expect("consumer mod");
+    fs::write(rig.path("mods/consumer/consumer.json"), r#"{"id":"consumer"}"#)
+        .expect("consumer manifest");
+    fs::write(rig.path("mods/consumer/Spirectl.Sts2.dll"), "").expect("consumer dll");
+    let selected = rig.default_profile.clone();
+    let other = rig.path("user/SlayTheSpire2/steam/1/settings.save");
+    for profile in [&selected, &other] {
+        write_settings_save(profile, &[("consumer", true, "mods_directory")]);
+    }
+    let original_other = fs::read(&other).unwrap();
+
+    let release = rig.path("release");
+    let release_writer = open_fifo(&release);
+    let saved = rig.path("saved");
+    let saved_reader = open_fifo(&saved);
+    let launcher = write_executable_script(
+        rig.game_dir.path(),
+        "fake-game.sh",
+        &format!(
+            "#!/usr/bin/env bash\nread -r -t 60 _ <>\"{release}\"\nprintf 'shutdown settings' >\"{profile}\"\necho saved >\"{saved}\"\n",
+            release = release.display(),
+            profile = selected.display(),
+            saved = saved.display(),
+        ),
+    );
+    let mut app_config = rig.app_config(&launcher, selected.to_str().unwrap());
+    app_config.game.launch_args.clear();
+    let config = write_config(&app_config);
+    let config_path = config.path().display().to_string();
+    let listener = UnixListener::bind(&rig.socket_path).expect("bind unix listener");
+    let server = ipc_bridge_support::spawn_unix_bridge_service(
+        listener,
+        StubBridgeGrpcService::new(MockScenario::MainMenu),
+    );
+    let home = rig.path("home").display().to_string();
+    let data = rig.path("home/data").display().to_string();
+    let path = format!(
+        "{}:{}",
+        fake_bin_dir.display(),
+        std::env::var("PATH").expect("PATH")
+    );
+    let workdir = rig.game_dir.path().to_path_buf();
+    let run = move |command: &'static [&'static str]| {
+        let mut args = vec!["--json", "--config", config_path.as_str()];
+        args.extend_from_slice(command);
+        run_json_in_dir_with_env(
+            &workdir,
+            &args,
+            &[("HOME", &home), ("XDG_DATA_HOME", &data), ("PATH", &path)],
+        )
+    };
+
+    let (run, output) = tokio::task::spawn_blocking(move || {
+        let output = run(&[
+            "game",
+            "launch",
+            "--timeout-ms",
+            "5000",
+            "--interval-ms",
+            "5",
+        ]);
+        (run, output)
+    })
+    .await
+    .expect("join launch task");
+    server.abort();
+
+    assert_eq!(fs::read(&other).unwrap(), original_other, "{output}");
+    let post_exit = &output["modLoadout"]["postExitRestore"];
+    let exit = pidfd(post_exit["watcherPid"].as_u64().expect("watcher pid"));
+    send_line(&release_writer);
+    assert_eq!(read_fifo_line(&saved_reader, "the game to save"), "saved");
+    wait_readable(&exit, "the exit watcher");
+
+    // The temporary backup was taken after the install, so the file ends as the install left it.
+    let restored = fs::read(&selected).unwrap();
+    let backup = output["modLoadout"]["backupPath"].as_str().expect("backup");
+    assert_eq!(restored, fs::read(backup).unwrap(), "{output}");
+    let restored: Value = serde_json::from_slice(&restored).unwrap();
+    assert_eq!(
+        restored["mod_settings"]["mod_list"],
+        serde_json::json!([
+            {"id": "spirectlbridge", "is_enabled": true, "source": "mods_directory"},
+            {"id": "consumer", "is_enabled": true, "source": "mods_directory"}
+        ])
+    );
+    assert_eq!(fs::read(&other).unwrap(), original_other, "{output}");
+
+    // An explicit install still covers every discovered profile.
+    tokio::task::spawn_blocking(move || run(&["game", "install-bridge"]))
+        .await
+        .expect("join install task");
+    assert_ne!(fs::read(&other).unwrap(), original_other);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn game_launch_reinstalls_bridge_when_manifest_version_is_stale() {

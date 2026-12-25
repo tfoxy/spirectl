@@ -526,12 +526,18 @@ printf done > "{}"
     .expect("join launch task");
 
     assert_eq!(payload["modLoadout"]["restore"]["status"], "restored");
-    assert_eq!(
-        payload["modLoadout"]["postExitRestore"]["status"],
-        "scheduled"
-    );
-    wait_for_file(&marker_path);
-    wait_for_json_file(&settings_path, &original_settings);
+    let post_exit = &payload["modLoadout"]["postExitRestore"];
+    assert_eq!(post_exit["watching"], "game");
+    assert_eq!(post_exit["pid"], payload["launch"]["pid"]);
+    // Only Linux and Windows have an exit event to wait on; elsewhere the game's save stands.
+    if cfg!(target_os = "linux") {
+        assert_eq!(post_exit["status"], "scheduled");
+        wait_for_file(&marker_path);
+        wait_for_json_file(&settings_path, &original_settings);
+    } else {
+        assert_eq!(post_exit["status"], "unsupported");
+        wait_for_file(&marker_path);
+    }
     server.abort();
 }
 

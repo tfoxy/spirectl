@@ -156,10 +156,9 @@ fn resolve_mod_settings_files(
         });
     }
 
-    let configured = config.game.mod_loadout.settings_file.trim();
-    if !configured.is_empty() && configured != "auto" {
+    if let Some(path) = configured_settings_file(config) {
         return Ok(ModSettingsCandidates {
-            paths: vec![resolve_runtime_path(configured)],
+            paths: vec![path],
             seeded_settings: None,
         });
     }
@@ -176,6 +175,12 @@ fn resolve_mod_settings_files(
         return Err(error);
     }
     Ok(candidates)
+}
+
+/// `game.modLoadout.settingsFile` when it names a file.
+fn configured_settings_file(config: &AppConfig) -> Option<PathBuf> {
+    let configured = config.game.mod_loadout.settings_file.trim();
+    (!matches!(configured, "" | "auto")).then(|| resolve_runtime_path(configured))
 }
 
 fn sts2_mod_settings_save_candidates(
@@ -235,16 +240,18 @@ fn write_settings_save_json(
                 ),
             )
         })?;
-    let temp_path = settings_path.with_file_name(format!(
+    // Renaming over a symlink would replace the link, so write beside and over what it points at.
+    let target = physical_settings_file(settings_path);
+    let temp_path = target.with_file_name(format!(
         "{}.tmp-{}",
-        settings_path
+        target
             .file_name()
             .and_then(OsStr::to_str)
             .unwrap_or("settings.save"),
         std::process::id()
     ));
     fs::write(&temp_path, updated).map_err(io_lifecycle_error(command_name))?;
-    fs::rename(&temp_path, settings_path).map_err(|source| {
+    fs::rename(&temp_path, &target).map_err(|source| {
         let _ = fs::remove_file(&temp_path);
         io_lifecycle_error(command_name)(source)
     })
@@ -370,25 +377,37 @@ fn read_mod_id_from_manifest(path: &Path) -> Option<String> {
 /// For an instance (`game.userDir` set via `--instance`) this is the instance's
 /// Godot user-dir, so mod load-order writes target that instance and never
 /// clobber the shared install's settings or another instance. Otherwise it is
-/// the host's default STS2 data root (see [`crate::host_paths`]).
+/// the STS2 data root of the environment the game is launched with, `game.launchEnv`
+/// included (see [`crate::host_paths`]).
 fn sts2_settings_root(config: &AppConfig) -> Option<PathBuf> {
     if let Some(user_dir) = config.game.user_dir.as_deref() {
         // `game.userDir` is the instance `XDG_DATA_HOME`; the game writes
         // `user://` into its `SlayTheSpire2` subdir (see STS2_USER_DATA_DIR_NAME).
         return Some(instance_game_data_dir(&resolve_runtime_path(user_dir)));
     }
-    crate::host_paths::sts2_user_data_root()
+    crate::host_paths::sts2_game_user_data_root(&config.game.launch_env)
 }
 
 fn settings_save_candidates_for(config: &AppConfig) -> Vec<PathBuf> {
-    let Some(root) = sts2_settings_root(config) else {
-        return Vec::new();
-    };
+    sts2_settings_root(config)
+        .map(|root| discover_settings_saves(&root))
+        .unwrap_or_default()
+}
+
+/// Every settings file under `root`, sorted, with one path per physical file: an alias of a file
+/// already listed must not be backed up or rewritten again.
+fn discover_settings_saves(root: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    collect_settings_save_candidates(&root, 0, &mut paths);
+    collect_settings_save_candidates(root, 0, &mut paths);
     paths.sort();
-    paths.dedup();
+    let mut files = BTreeSet::new();
+    paths.retain(|path| files.insert(physical_settings_file(path)));
     paths
+}
+
+/// The file a settings path reaches through any links; the path itself when nothing is there.
+fn physical_settings_file(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Directories under the shared user-data dir that are large, machine-specific,
@@ -1458,12 +1477,15 @@ fn ensure_launch_bridge_layout(
         Ok(()) => Ok(None),
         Err(issue) => {
             cache_lifecycle_paths(context, layout, true);
+            // A launch installs for the profile it is told to use; `game install-bridge` covers all.
+            let settings_file = configured_settings_file(context.config);
             deploy_bridge(
                 command_name,
                 context.config,
                 layout,
                 BridgeDeployOptions {
                     is_instance,
+                    settings_file: settings_file.as_deref(),
                     ..Default::default()
                 },
             )

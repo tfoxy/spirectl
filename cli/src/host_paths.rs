@@ -9,6 +9,7 @@
 //! every branch is exercised by the test run on whichever host it happens to
 //! run on.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// STS2's `project.godot` sets `use_custom_user_dir` with this
@@ -47,6 +48,31 @@ pub(crate) fn user_data_root() -> Option<PathBuf> {
 /// Where the game writes `user://` on this host.
 pub(crate) fn sts2_user_data_root() -> Option<PathBuf> {
     user_data_root().map(|root| root.join(STS2_USER_DATA_DIR_NAME))
+}
+
+/// Where a game launched with `launch_env` over this process's environment writes `user://`.
+pub(crate) fn sts2_game_user_data_root(launch_env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    game_data_root_for(current_host_platform(), launch_env, &env_path)
+        .map(|root| root.join(STS2_USER_DATA_DIR_NAME))
+}
+
+fn game_data_root_for(
+    platform: HostPlatform,
+    launch_env: &BTreeMap<String, String>,
+    inherited: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    data_root_for(platform, &|name| {
+        // From the end: of two spellings Windows gives the game the one applied last.
+        let set = launch_env.iter().rev().find(|(key, _)| {
+            // Windows ignores the case of environment names.
+            *key == name || platform == HostPlatform::Windows && key.eq_ignore_ascii_case(name)
+        });
+        match set {
+            // Set but empty still replaces the inherited value.
+            Some((_, value)) => (!value.is_empty()).then(|| PathBuf::from(value)),
+            None => inherited(name),
+        }
+    })
 }
 
 /// The store behind `instances.sharedCacheDirs`: `$XDG_CACHE_HOME` or `~/.cache` on every Unix host,
@@ -139,7 +165,7 @@ pub(crate) fn short_runtime_dir() -> PathBuf {
 }
 
 /// Godot's data path per platform:
-/// Linux honors `XDG_DATA_HOME` (which is also how per-instance isolation
+/// Linux honors an absolute `XDG_DATA_HOME` (which is also how per-instance isolation
 /// works), Windows uses roaming `%APPDATA%`, macOS uses
 /// `~/Library/Application Support`.
 fn data_root_for(
@@ -152,9 +178,10 @@ fn data_root_for(
         HostPlatform::MacOs => {
             lookup("HOME").map(|home| home.join("Library").join("Application Support"))
         }
-        HostPlatform::Linux => {
-            lookup("XDG_DATA_HOME").or_else(|| lookup("HOME").map(|home| home.join(".local/share")))
-        }
+        // The engine ignores a relative `XDG_DATA_HOME`.
+        HostPlatform::Linux => lookup("XDG_DATA_HOME")
+            .filter(|root| root.has_root())
+            .or_else(|| lookup("HOME").map(|home| home.join(".local/share"))),
     }
 }
 
@@ -183,7 +210,6 @@ fn env_path(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<PathBuf> + use<> {
         let map = pairs
@@ -246,6 +272,73 @@ mod tests {
         assert_eq!(
             data_root_for(HostPlatform::MacOs, &lookup(&[("HOME", "/Users/tester")])),
             Some(PathBuf::from("/Users/tester/Library/Application Support"))
+        );
+    }
+
+    #[test]
+    fn game_data_root_takes_launch_env_over_the_inherited_environment() {
+        let inherited = lookup(&[("XDG_DATA_HOME", "/cli/data"), ("HOME", "/home/tester")]);
+        let root = |pairs: &[(&str, &str)]| {
+            let launch_env = pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                .collect();
+            game_data_root_for(HostPlatform::Linux, &launch_env, &inherited).unwrap()
+        };
+        let fallback = PathBuf::from("/home/tester/.local/share");
+
+        assert_eq!(
+            root(&[("XDG_DATA_HOME", "/game/data")]),
+            PathBuf::from("/game/data")
+        );
+        assert_eq!(root(&[("OTHER", "/game/data")]), PathBuf::from("/cli/data"));
+        assert_eq!(root(&[("XDG_DATA_HOME", "")]), fallback);
+        assert_eq!(root(&[("XDG_DATA_HOME", "relative/data")]), fallback);
+        assert_eq!(
+            root(&[("XDG_DATA_HOME", ""), ("HOME", "/home/game")]),
+            PathBuf::from("/home/game/.local/share")
+        );
+    }
+
+    #[test]
+    fn a_relative_inherited_xdg_data_home_is_ignored() {
+        assert_eq!(
+            data_root_for(
+                HostPlatform::Linux,
+                &lookup(&[("XDG_DATA_HOME", "data"), ("HOME", "/home/tester")])
+            ),
+            Some(PathBuf::from("/home/tester/.local/share"))
+        );
+    }
+
+    #[test]
+    fn windows_launch_env_names_ignore_case() {
+        let launch_env = BTreeMap::from([("AppData".to_string(), r"D:\game".to_string())]);
+        assert_eq!(
+            game_data_root_for(
+                HostPlatform::Windows,
+                &launch_env,
+                &lookup(&[("APPDATA", r"C:\cli")])
+            ),
+            Some(PathBuf::from(r"D:\game"))
+        );
+    }
+
+    #[test]
+    fn windows_launch_env_takes_the_last_of_two_spellings() {
+        let inherited = lookup(&[("APPDATA", r"C:\cli"), ("USERPROFILE", r"C:\Users\p")]);
+        let root = |last: &str| {
+            let launch_env = BTreeMap::from([
+                ("APPDATA".to_string(), r"D:\first".to_string()),
+                ("AppData".to_string(), last.to_string()),
+            ]);
+            game_data_root_for(HostPlatform::Windows, &launch_env, &inherited)
+        };
+
+        assert_eq!(root(r"D:\last"), Some(PathBuf::from(r"D:\last")));
+        assert_eq!(
+            root(""),
+            Some(PathBuf::from(r"C:\Users\p").join("AppData").join("Roaming"))
         );
     }
 
