@@ -875,6 +875,11 @@ public sealed partial class Sts2ActionHandler
             return ownershipFailure;
         }
 
+        if (Sts2ActionCatalog.LobbyReadyRefusal(lobbyContext.Lobby, LobbyRefusalNames(lobbyContext)) is { } refusal)
+        {
+            return LobbyGuestRefusal(request.Kind, refusal);
+        }
+
         // A browser-owned synthetic host-local seat (e.g. p:2) readies ITSELF: mutate that seat in
         // StartRunLobby.Players, not the host's local player (which TrySetReady/SetReady would target).
         if (ownership.TargetsSyntheticSeat && lobbyContext.StartRunLobby is not null)
@@ -1115,6 +1120,11 @@ public sealed partial class Sts2ActionHandler
                 message: $"Synthetic lobby player '{displayName}' already exists as p:{existingNetId}.");
         }
 
+        if (Sts2ActionCatalog.LobbyJoinRefusal(lobbyContext.Lobby, LobbyRefusalNames(lobbyContext)) is { } refusal)
+        {
+            return LobbyGuestRefusal(request.Kind, refusal);
+        }
+
         var localPlayer = lobbyContext.StartRunLobby.LocalPlayer is GameLobbyPlayer resolvedLocal
             ? resolvedLocal
             : lobbyContext.StartRunLobby.Players.FirstOrDefault(player => player.id == lobbyContext.StartRunLobby.NetService.NetId);
@@ -1222,6 +1232,29 @@ public sealed partial class Sts2ActionHandler
             message: $"Removed synthetic lobby player p:{netId}.");
     }
 
+    // The handler's lobby snapshot carries no player names; refusals resolve them when one is written.
+    private static Func<string, string?> LobbyRefusalNames(LobbyActionContext context)
+    {
+        var netService = context.StartRunLobby?.NetService ?? context.LoadRunLobby?.NetService;
+        return Sts2ActionCatalog.LobbyPlayerNameLookup(netService is null ? null : (object)netService.Platform);
+    }
+
+    private static ActionExecutionResult LobbyGuestRefusal(SemanticActionKind kind, string refusal)
+    {
+        return ActionExecutionResult.Failure(
+            kind: kind,
+            code: ActionFailureCode.NotEnabled,
+            message: refusal,
+            details:
+            [
+                new ActionFailureDetail(
+                    Field: "lobby",
+                    Value: "start-run",
+                    Note: refusal,
+                    ReasonCode: ActionFailureCode.NotEnabled),
+            ]);
+    }
+
     private readonly record struct LobbySeatOwnership(
         string ResolvedOwnerPlayerId,
         IReadOnlyList<string> HostLocalPlayerIds,
@@ -1279,16 +1312,63 @@ public sealed partial class Sts2ActionHandler
                 "Select a character for this seat before readying.");
         }
 
-        seat.isReady = ready;
-        lobby.Players[index] = seat;
-        RefreshSyntheticStartRunLobbyPlayerUi(lobbyContext.ScreenObject, seat);
-        if (ready)
+        return ExecuteSyntheticSeatReady(
+            request,
+            netId,
+            ready,
+            wasReady: seat.isReady,
+            isHostReady: () => lobby.LocalPlayer is GameLobbyPlayer { isReady: true },
+            setSeatReady: value =>
+            {
+                var at = lobby.Players.FindIndex(player => player.id == netId);
+                if (at < 0)
+                {
+                    return;
+                }
+
+                var updated = lobby.Players[at];
+                updated.isReady = value;
+                lobby.Players[at] = updated;
+                RefreshSyntheticStartRunLobbyPlayerUi(lobbyContext.ScreenObject, updated);
+            },
+            repeatHostReady: () => TrySetReady(lobby, true));
+    }
+
+    internal ActionExecutionResult ExecuteSyntheticSeatReady(
+        SemanticActionRequest request,
+        ulong netId,
+        bool ready,
+        bool wasReady,
+        Func<bool> isHostReady,
+        Action<bool> setSeatReady,
+        Action repeatHostReady)
+    {
+        // Read before the seat changes, so a failing read leaves the lobby as it was.
+        var startsRun = ready && isHostReady();
+        setSeatReady(ready);
+        if (startsRun)
         {
-            // A synthetic seat has no network peer, so mutating its ready flag never runs the lobby's
-            // begin-check the way a real client's LobbyPlayerSetReadyMessage would. Invoke it directly
-            // so the run actually begins once every seat (incl. the host seat) is ready.
-            Sts2LiveIntrospection.TryInvokeMethod(lobby, "BeginRunIfAllPlayersReady");
+            // A synthetic seat has no network peer, so readying it never starts the run by itself. Repeating
+            // the host's own ready state through the lobby does, once every seat is ready.
+            try
+            {
+                repeatHostReady();
+            }
+            catch (Exception exception)
+            {
+                setSeatReady(wasReady);
+                _logStream.Write(
+                    BridgeLogLevel.Error,
+                    "bridge.action",
+                    $"Could not ready synthetic lobby seat p:{netId}: {exception}");
+                return LobbyRuntimeFailure(
+                    request.Kind,
+                    $"Could not ready synthetic lobby seat p:{netId}; the lobby failed to start the run.",
+                    $"p:{netId}",
+                    exception.Message);
+            }
         }
+
         _logStream.Write(BridgeLogLevel.Info, "bridge.action", $"Marked synthetic lobby seat p:{netId} {(ready ? "ready" : "unready")}.");
         return ActionExecutionResult.Success(
             actionInstanceId: $"action:{(ready ? "ready" : "unready")}:{request.RequestId}",

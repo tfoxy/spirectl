@@ -2339,7 +2339,7 @@ public sealed partial class Sts2FixtureLoader : IFixtureLoader
     // the confirm-button handler, which the loader never ran — so the back/confirm buttons and the
     // "waiting for players" overlay stayed in their not-ready layout. We deliberately do NOT call
     // StartRunLobby.SetReady here: the ready flag is already set, and SetReady would only re-send a
-    // network message and re-run BeginRunIfAllPlayersReady for no additional visible change.
+    // network message and re-run the start-the-run check for no additional visible change.
     private static void ApplyLocalReadyLobbyState(
         NCharacterSelectScreen screen,
         LobbyFixtureRecipe recipe)
