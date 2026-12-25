@@ -1582,6 +1582,10 @@ run_dotnet_format_style_selected() {
   local report_file
   report_file="$(find_format_report_file "$report_dir")"
   local selected_changes=()
+  local -a changed_line_hits=()
+  local report_readable=true
+  local change_base diagnostics path line id hit_count
+  change_base="$(format_change_base)" || change_base=""
   local include_type
   for include_index in "${!include_paths[@]}"; do
     include="${include_paths[$include_index]}"
@@ -1591,8 +1595,17 @@ run_dotnet_format_style_selected() {
       continue
     fi
     if [[ "$report_file" != "" ]]; then
-      local absolute="$style_repo/$include"
-      if format_report_has_selected_changes "$report_file" "$include" "$absolute" "$include_type"; then
+      if ! diagnostics="$(format_report_selected_diagnostics "$report_file" "$include" "$style_repo/$include" "$include_type")"; then
+        report_readable=false
+        continue
+      fi
+      hit_count=${#changed_line_hits[@]}
+      while IFS=$'\t' read -r path line id; do
+        if [[ -n "$path" ]] && format_line_is_changed "$change_base" "$path" "$line"; then
+          changed_line_hits+=("$path:$line $id")
+        fi
+      done <<<"$diagnostics"
+      if (( ${#changed_line_hits[@]} > hit_count )); then
         selected_changes+=("$include")
       fi
     fi
@@ -1601,6 +1614,9 @@ run_dotnet_format_style_selected() {
   if (( ${#selected_changes[@]} > 0 )); then
     rm -rf "$style_repo"
     rm -rf "$report_dir"
+    if (( ${#changed_line_hits[@]} > 0 )); then
+      printf 'style diagnostic on a changed line: %s\n' "${changed_line_hits[@]}" >&2
+    fi
     if [[ "$VALIDATE_JSON" == "true" ]]; then
       emit_json_failure "$command_name" "selected_style_formatting_changed" "selected style formatting would change ${selected_changes[*]}" "${argv[@]}"
     else
@@ -1612,11 +1628,11 @@ run_dotnet_format_style_selected() {
   if (( status != 0 )); then
     rm -rf "$style_repo"
     rm -rf "$report_dir"
-    if [[ "$report_file" == "" ]]; then
+    if [[ "$report_file" == "" || "$report_readable" != true ]]; then
       if [[ "$VALIDATE_JSON" == "true" ]]; then
-        emit_json_failure "$command_name" "selected_style_validation_failed" "selected style validation failed without a dotnet format report" "${argv[@]}"
+        emit_json_failure "$command_name" "selected_style_validation_failed" "selected style validation failed without a readable dotnet format report" "${argv[@]}"
       else
-        printf 'selected style validation failed without a dotnet format report\n' >&2
+        printf 'selected style validation failed without a readable dotnet format report\n' >&2
       fi
       return "$status"
     fi
@@ -1651,16 +1667,80 @@ selected_include_changed() {
   ! cmp -s "$repo_root/$include" "$style_repo/$include"
 }
 
-format_report_has_selected_changes() {
+# The commit a change is measured from: the merge base with main, or HEAD when on main. Fails when there is no main
+# to compare with, and then every line counts.
+format_change_base() {
+  if [[ "$(git -C "$repo_root" symbolic-ref -q --short HEAD)" == "main" ]]; then
+    printf 'HEAD'
+    return 0
+  fi
+  git -C "$repo_root" merge-base HEAD main 2>/dev/null || git -C "$repo_root" merge-base HEAD origin/main 2>/dev/null
+}
+
+# Is this working-tree line part of the change? A file absent from the base is new and counts whole, as does a
+# diagnostic without a line.
+format_line_is_changed() {
+  local base="$1"
+  local path="$2"
+  local line="$3"
+  (( line > 0 )) || return 0
+  [[ -n "$base" ]] && git -C "$repo_root" cat-file -e "$base:$path" 2>/dev/null || return 0
+  # Compare the base blob with the file on disk: git diff would follow the index and the user's diff settings.
+  # Under core.autocrlf --filters can give the base CRLF while the disk file has LF, so a trailing CR is ignored.
+  # A comparison that fails (git non-zero, or diff above 1; 1 only means they differ) counts the line as changed.
+  local hunks
+  hunks="$(
+    git -C "$repo_root" cat-file --filters "$base:$path" | diff -a --strip-trailing-cr -U0 - "$repo_root/$path"
+    parts=("${PIPESTATUS[@]}")
+    (( parts[0] == 0 && parts[1] <= 1 ))
+  )" || return 0
+  awk -v line="$line" '
+    /^@@ / {
+      count = split($3, range, ",") > 1 ? range[2] : 1
+      start = substr(range[1], 2) + 0
+      if (line >= start && line < start + count) {
+        found = 1
+      }
+    }
+    END { exit found ? 0 : 1 }
+  ' <<<"$hunks"
+}
+
+# Print "path<TAB>line<TAB>id" for each style diagnostic the report holds under the selected include. Fails when the
+# report cannot be read, so that is never mistaken for a clean one.
+format_report_selected_diagnostics() {
   local report_file="$1"
   local rel="$2"
   local abs="$3"
   local include_type="${4:-file}"
+  # Both branches below skip what they do not understand, so first require a whole report whose every entry lists
+  # its diagnostics and, when it has any, names their file. Without python3 no report is readable.
+  python3 -I - "$report_file" >/dev/null 2>&1 <<'PY' || return 1
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8-sig") as handle:
+    report = json.load(handle)
+if not isinstance(report, list):
+    sys.exit(1)
+for entry in report:
+    if not isinstance(entry, dict):
+        sys.exit(1)
+    keys = ("FileChanges", "fileChanges", "Diagnostics", "diagnostics")
+    lists = [entry[key] for key in keys if key in entry]
+    if not lists or not all(isinstance(value, list) for value in lists):
+        sys.exit(1)
+    if not any(lists):
+        continue
+    keys = ("FilePath", "filePath", "DocumentId", "documentId")
+    path = next((entry[key] for key in keys if entry.get(key) is not None), None)
+    if not isinstance(path, str) or not path.strip():
+        sys.exit(1)
+PY
   if command -v jq >/dev/null 2>&1; then
-    jq -e --arg rel "$rel" --arg abs "$abs" --arg include_type "$include_type" '
+    jq -r --arg rel "$rel" --arg abs "$abs" --arg include_type "$include_type" '
       def path_value: .FilePath // .filePath // .DocumentId // .documentId;
-      def diagnostics_value: .Diagnostics // .diagnostics // [];
-      def changes_value: .FileChanges // .fileChanges // diagnostics_value;
+      def diagnostics_value: (.FileChanges // .fileChanges // []) + (.Diagnostics // .diagnostics // []);
       def diagnostic_id: .DiagnosticId // .diagnosticId // .Id // .id // "";
       def selected_path($path):
         if $include_type == "directory" then
@@ -1671,17 +1751,19 @@ format_report_has_selected_changes() {
       def actionable_diagnostic:
         diagnostic_id as $id
         | ($id != "IDE0130" and ($id == "" or ($id | startswith("IDE")) or ($id | startswith("SA")) or ($id | startswith("dotnet_"))));
-      def style_change:
-        ((changes_value | map(select(actionable_diagnostic)) | length > 0)
-        or (diagnostics_value | map(select(actionable_diagnostic)) | length > 0));
-      [
-        .. | objects
-        | select((path_value as $path | ($path | type) == "string" and selected_path($path)) and ((changes_value | length) > 0) and style_change)
-      ] | length > 0
-    ' "$report_file" >/dev/null 2>&1
+      .. | objects
+      | path_value as $path
+      | select(($path | type) == "string" and selected_path($path))
+      | (if ($path | startswith($abs)) then $rel + $path[($abs | length):] else $path end) as $repo_path
+      | diagnostics_value[]
+      | select(actionable_diagnostic)
+      | [$repo_path, (.LineNumber // .lineNumber // 0), diagnostic_id]
+      | @tsv
+    ' "$report_file"
     return $?
   fi
 
+  # Without jq: rely on dotnet format's one-property-per-line layout, LineNumber before DiagnosticId.
   awk -v rel="$rel" -v abs="$abs" -v include_type="$include_type" '
     function selected_path(path) {
       if (path == rel || path == abs) {
@@ -1689,31 +1771,31 @@ format_report_has_selected_changes() {
       }
       return include_type == "directory" && (index(path, rel "/") == 1 || index(path, abs "/") == 1)
     }
-    function diagnostic_is_style(line) {
-      return line ~ /"DiagnosticId"[[:space:]]*:[[:space:]]*"(IDE|SA|dotnet_|")/ || line ~ /"diagnosticId"[[:space:]]*:[[:space:]]*"(IDE|SA|dotnet_|")/ || line ~ /"Id"[[:space:]]*:[[:space:]]*"(IDE|SA|dotnet_|")/ || line ~ /"id"[[:space:]]*:[[:space:]]*"(IDE|SA|dotnet_|")/
-    }
-    BEGIN { selected = 0; array_depth = 0; hit = 0 }
-    /"([Ff]ile[Pp]ath|[Dd]ocument[Ii]d)"[[:space:]]*:[[:space:]]*"/ {
-      line = $0
-      sub(/^[^"]*"([Ff]ile[Pp]ath|[Dd]ocument[Ii]d)"[[:space:]]*:[[:space:]]*"/, "", line)
+    function string_value(line) {
+      sub(/^[^:]*:[[:space:]]*"/, "", line)
       sub(/".*/, "", line)
-      selected = selected_path(line)
-      array_depth = 0
-      next
+      return line
     }
-    selected && /"([Ff]ile[Cc]hanges|[Dd]iagnostics)"[[:space:]]*:[[:space:]]*\[/ {
-      line = $0
-      sub(/^.*"([Ff]ile[Cc]hanges|[Dd]iagnostics)"[[:space:]]*:[[:space:]]*\[/, "", line)
-      if (line !~ /^[[:space:]]*\]/) {
-        hit = 1
+    /"([Ff]ile[Pp]ath|[Dd]ocument[Ii]d)"[[:space:]]*:[[:space:]]*"/ {
+      path = string_value($0)
+      selected = selected_path(path)
+      if (index(path, abs) == 1) {
+        path = rel substr(path, length(abs) + 1)
       }
-      array_depth = 1
+      number = 0
       next
     }
-    selected && array_depth && diagnostic_is_style($0) {
-      hit = 1
+    /"[Ll]ine[Nn]umber"[[:space:]]*:/ {
+      number = $0
+      gsub(/[^0-9]/, "", number)
     }
-    END { exit hit ? 0 : 1 }
+    selected && /"([Dd]iagnostic[Ii]d|[Ii]d)"[[:space:]]*:[[:space:]]*"/ {
+      id = string_value($0)
+      if (id != "IDE0130" && (id == "" || id ~ /^(IDE|SA|dotnet_)/)) {
+        printf "%s\t%d\t%s\n", path, number, id
+      }
+      number = 0
+    }
   ' "$report_file"
 }
 
