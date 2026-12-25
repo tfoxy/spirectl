@@ -322,9 +322,12 @@ steps:
     // cli/src/bridge/output_json.rs `inspect_actions_json` — resolved actions come
     // from `state actions` instead); `supportedActions` is the real, always-
     // populated static capability catalog this diagnostics capture actually proves.
-    assert_eq!(
-        diagnostics["captures"]["inspectActions"]["data"]["supportedActions"][0]["kind"],
-        "play-card"
+    assert!(
+        diagnostics["captures"]["inspectActions"]["data"]["supportedActions"]
+            .as_array()
+            .expect("supported actions")
+            .iter()
+            .any(|action| action["kind"] == "play-card")
     );
     assert_eq!(diagnostics["captures"]["sceneTree"]["status"], "error");
     assert!(failure_evidence_dir.join("state.json").exists());

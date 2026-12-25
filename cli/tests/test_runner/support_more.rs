@@ -716,6 +716,167 @@ fn create_fake_game_layout() -> tempfile::TempDir {
     game_dir
 }
 
+include!("../../src/lifecycle/assembly_metadata_fixture.rs");
+
+/// Give a fake install a `release_info.json`, so the CLI can tell which STS2
+/// game build it is, and the assembly metadata the fake `dotnet` publishes.
+#[cfg(unix)]
+fn write_game_release_info(game_dir: &Path, version: &str, main_assembly_hash: i64) {
+    let lane = sts2::game_build::api_lane_for_game_version(version).expect("supported version");
+    fs::write(
+        game_dir.join(".bridge-metadata-fixture.dll"),
+        bridge_metadata_dll(&[
+            ("SpirectlSts2ApiLane", lane),
+            ("SpirectlBuiltAgainstGameVersion", version),
+            (
+                "SpirectlBuiltAgainstMainAssemblyHash",
+                &main_assembly_hash.to_string(),
+            ),
+        ]),
+    )
+    .expect("write metadata fixture");
+    fs::write(
+        game_dir.join("release_info.json"),
+        serde_json::json!({
+            "version": version,
+            "main_assembly_hash": main_assembly_hash
+        })
+        .to_string(),
+    )
+    .expect("write release_info.json");
+}
+
+/// `dotnet` stand-in for `game.deploy`: `build` and `publish` drop the loader and
+/// host assemblies into `--output`. It refuses an output outside `sandbox`, so a
+/// test can never write into this checkout.
+///
+/// Deploy builds the bridge only from a source checkout, and downloads a release
+/// otherwise, so `sandbox` is marked as one: the result then does not depend on
+/// where the CLI binary was built. Run the CLI from `sandbox`.
+#[cfg(unix)]
+fn write_fake_deploy_dotnet(bin_dir: &Path, sandbox: &Path, game_dir: &Path) -> PathBuf {
+    let sandbox = sandbox.canonicalize().expect("canonical sandbox");
+    let bridge_dir = sandbox.join("bridge-mod");
+    fs::create_dir_all(&bridge_dir).expect("bridge-mod dir");
+    fs::write(bridge_dir.join("Directory.Build.props"), "<Project />\n").expect("checkout marker");
+    write_executable_script(
+        bin_dir,
+        "dotnet",
+        &format!(
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+command_name="${{1:-}}"
+shift || true
+echo "$command_name" >> "{sandbox}/{log}"
+
+output_dir=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --output|-o)
+      output_dir="${{2:?missing output dir}}"
+      shift 2
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+
+case "$output_dir" in
+  "{sandbox}"/*) ;;
+  *)
+    echo "output is outside the test directory: '$output_dir'" >&2
+    exit 1
+    ;;
+esac
+mkdir -p "$output_dir"
+
+case "$command_name" in
+  build)
+    : > "$output_dir/spirectlbridge.dll"
+    : > "$output_dir/spirectlbridge.pdb"
+    ;;
+  publish)
+    cp "{metadata}" "$output_dir/Spirectl.BridgeMod.Sts2Host.dll"
+    : > "$output_dir/Spirectl.BridgeMod.dll"
+    ;;
+  *)
+    echo "unexpected dotnet command: $command_name" >&2
+    exit 1
+    ;;
+esac
+"#,
+            sandbox = sandbox.display(),
+            log = FAKE_DOTNET_LOG,
+            metadata = game_dir.join(".bridge-metadata-fixture.dll").display()
+        ),
+    )
+}
+
+#[cfg(unix)]
+const FAKE_DOTNET_LOG: &str = "fake-dotnet.log";
+
+/// Assert that deploy built the bridge with the fake `dotnet`.
+#[cfg(unix)]
+fn assert_fake_dotnet_built(sandbox: &Path) {
+    let log = fs::read_to_string(sandbox.join(FAKE_DOTNET_LOG)).expect("fake dotnet log");
+    for command in ["build", "publish"] {
+        assert!(log.lines().any(|line| line == command), "{command}: {log}");
+    }
+}
+
+/// Seed a mod settings file under an isolated `XDG_DATA_HOME`, so deploy has one
+/// to discover and rewrite.
+#[cfg(unix)]
+fn seed_mod_settings_save(data_home: &Path) -> PathBuf {
+    let path = data_home.join("SlayTheSpire2/settings.save");
+    fs::create_dir_all(path.parent().expect("settings parent")).expect("settings dir");
+    fs::write(
+        &path,
+        r#"{"mod_settings":{"mods_enabled":false,"mod_list":[]}}"#,
+    )
+    .expect("write settings.save");
+    path
+}
+
+/// Assert that every settings path anywhere in a run payload lives under
+/// `data_home`, and that the run did report a rewritten file and its backup.
+#[cfg(unix)]
+fn assert_mod_settings_inside(payload: &Value, data_home: &Path) {
+    let mut paths = Vec::new();
+    collect_settings_paths(payload, &mut paths);
+    for path in &paths {
+        assert!(Path::new(path).starts_with(data_home), "{path}");
+    }
+    assert!(paths.iter().any(|path| path.ends_with("/settings.save")));
+    assert!(
+        paths
+            .iter()
+            .any(|path| path.contains("/settings.save.spirectl-backup-"))
+    );
+}
+
+#[cfg(unix)]
+fn collect_settings_paths<'a>(value: &'a Value, paths: &mut Vec<&'a str>) {
+    match value {
+        Value::String(text) if text.contains("settings.save") => paths.push(text),
+        Value::Array(items) => {
+            for item in items {
+                collect_settings_paths(item, paths);
+            }
+        }
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                match field.as_str() {
+                    Some(root) if key == "settingsRoot" => paths.push(root),
+                    _ => collect_settings_paths(field, paths),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(unix)]
 fn write_executable_script(dir: &Path, name: &str, contents: &str) -> PathBuf {
     let path = dir.join(name);

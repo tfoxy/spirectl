@@ -370,63 +370,16 @@ async fn test_run_executes_game_deploy_relative_to_scenario_file() {
     let scenario_dir = workspace.path().join("scenarios");
     fs::create_dir_all(&fake_bin_dir).expect("fake bin dir");
     fs::create_dir_all(&scenario_dir).expect("scenario dir");
-    let dotnet = write_executable_script(
-        &fake_bin_dir,
-        "dotnet",
-        r#"#!/usr/bin/env bash
-set -euo pipefail
-command_name="${1:-}"
-shift || true
-
-if [ "$command_name" = "build" ]; then
-  project="${1:?missing build project}"
-  shift
-  configuration="Debug"
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --configuration)
-        configuration="${2:?missing configuration}"
-        shift 2
-        ;;
-      *)
-        shift
-        ;;
-    esac
-  done
-  output_dir="$(dirname "$project")/bin/$configuration/net9.0"
-  mkdir -p "$output_dir"
-  : > "$output_dir/spirectlbridge.dll"
-  : > "$output_dir/spirectlbridge.pdb"
-  exit 0
-fi
-
-if [ "$command_name" = "publish" ]; then
-  shift
-  output_dir=""
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --output)
-        output_dir="${2:?missing output dir}"
-        shift 2
-        ;;
-      *)
-        shift
-        ;;
-    esac
-  done
-  mkdir -p "$output_dir"
-  : > "$output_dir/Spirectl.BridgeMod.Sts2Host.dll"
-  : > "$output_dir/Spirectl.BridgeMod.dll"
-  exit 0
-fi
-
-echo "unexpected dotnet command: $command_name" >&2
-exit 1
-"#,
-    );
-    assert!(dotnet.exists());
-
     let game_dir = create_fake_game_layout();
+    write_game_release_info(game_dir.path(), "v0.111.0", 1_692_500_715);
+    write_fake_deploy_dotnet(&fake_bin_dir, workspace.path(), game_dir.path());
+    // Deploy rewrites mod settings files, so the child gets its own profile.
+    let home = workspace.path().join("home");
+    let data_home = workspace.path().join("data-home");
+    fs::create_dir_all(&home).expect("home dir");
+    seed_mod_settings_save(&data_home);
+    let home_value = home.to_string_lossy().into_owned();
+    let data_home_value = data_home.to_string_lossy().into_owned();
     let project_root = workspace.path().join("MyModProject");
     let build_output = project_root.join("dist/MyMod");
     fs::create_dir_all(&project_root).expect("project root");
@@ -510,7 +463,11 @@ steps:
                 "run",
                 &scenario_path,
             ],
-            &[("PATH", &prefixed_path)],
+            &[
+                ("PATH", &prefixed_path),
+                ("HOME", &home_value),
+                ("XDG_DATA_HOME", &data_home_value),
+            ],
         )
     })
     .await
@@ -525,6 +482,8 @@ steps:
         payload["scenarios"][0]["steps"][0]["output"]["mod"]["name"],
         "MyMod"
     );
+    assert_mod_settings_inside(&payload, &data_home);
+    assert_fake_dotnet_built(workspace.path());
     let step_artifact_path = PathBuf::from(
         payload["scenarios"][0]["artifacts"]["stepArtifacts"][0]["path"]
             .as_str()
@@ -555,63 +514,16 @@ async fn test_run_executes_inline_game_deploy_relative_to_cwd() {
     let workspace = tempfile::tempdir().expect("workspace");
     let fake_bin_dir = workspace.path().join("fake-bin");
     fs::create_dir_all(&fake_bin_dir).expect("fake bin dir");
-    let dotnet = write_executable_script(
-        &fake_bin_dir,
-        "dotnet",
-        r#"#!/usr/bin/env bash
-set -euo pipefail
-command_name="${1:-}"
-shift || true
-
-if [ "$command_name" = "build" ]; then
-  project="${1:?missing build project}"
-  shift
-  configuration="Debug"
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --configuration)
-        configuration="${2:?missing configuration}"
-        shift 2
-        ;;
-      *)
-        shift
-        ;;
-    esac
-  done
-  output_dir="$(dirname "$project")/bin/$configuration/net9.0"
-  mkdir -p "$output_dir"
-  : > "$output_dir/spirectlbridge.dll"
-  : > "$output_dir/spirectlbridge.pdb"
-  exit 0
-fi
-
-if [ "$command_name" = "publish" ]; then
-  shift
-  output_dir=""
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --output)
-        output_dir="${2:?missing output dir}"
-        shift 2
-        ;;
-      *)
-        shift
-        ;;
-    esac
-  done
-  mkdir -p "$output_dir"
-  : > "$output_dir/Spirectl.BridgeMod.Sts2Host.dll"
-  : > "$output_dir/Spirectl.BridgeMod.dll"
-  exit 0
-fi
-
-echo "unexpected dotnet command: $command_name" >&2
-exit 1
-"#,
-    );
-    assert!(dotnet.exists());
-
     let game_dir = create_fake_game_layout();
+    write_game_release_info(game_dir.path(), "v0.111.0", 1_692_500_715);
+    write_fake_deploy_dotnet(&fake_bin_dir, workspace.path(), game_dir.path());
+    // Deploy rewrites mod settings files, so the child gets its own profile.
+    let home = workspace.path().join("home");
+    let data_home = workspace.path().join("data-home");
+    fs::create_dir_all(&home).expect("home dir");
+    seed_mod_settings_save(&data_home);
+    let home_value = home.to_string_lossy().into_owned();
+    let data_home_value = data_home.to_string_lossy().into_owned();
     let project_root = workspace.path().join("MyInlineMod");
     let build_output = project_root.join("dist/MyInlineMod");
     fs::create_dir_all(&project_root).expect("project root");
@@ -680,7 +592,11 @@ exit 1
                 "--inline",
                 inline,
             ],
-            &[("PATH", &prefixed_path)],
+            &[
+                ("PATH", &prefixed_path),
+                ("HOME", &home_value),
+                ("XDG_DATA_HOME", &data_home_value),
+            ],
         )
     })
     .await
@@ -695,6 +611,8 @@ exit 1
         payload["scenarios"][0]["steps"][0]["output"]["mod"]["name"],
         "MyInlineMod"
     );
+    assert_mod_settings_inside(&payload, &data_home);
+    assert_fake_dotnet_built(workspace.path());
     let step_artifact_path = PathBuf::from(
         payload["scenarios"][0]["artifacts"]["stepArtifacts"][0]["path"]
             .as_str()

@@ -661,43 +661,6 @@ fn models_singular_families_are_unsupported() {
 #[test]
 #[ignore = "developer helper for intentional snapshot refreshes"]
 fn update_cli_snapshots() {
-    let state_cases = [
-        ("state-main-menu.json", None),
-        ("state-combat.json", Some("combat")),
-        ("state-lobby.json", Some("lobby")),
-        ("state-map.json", Some("map")),
-        ("state-rest-site.json", Some("rest-site")),
-        ("state-rewards.json", Some("rewards")),
-        ("state-shop.json", Some("shop")),
-        (
-            "state-fake-merchant-pre-open.json",
-            Some("fake-merchant-pre-open"),
-        ),
-        ("state-crystal-sphere.json", Some("crystal-sphere")),
-        (
-            "state-crystal-sphere-finished.json",
-            Some("crystal-sphere-finished"),
-        ),
-        ("state-card-selection.json", Some("card-selection")),
-        (
-            "state-simple-card-selection.json",
-            Some("simple-card-selection"),
-        ),
-        (
-            "state-deck-card-selection.json",
-            Some("deck-card-selection"),
-        ),
-        ("state-relic-selection.json", Some("relic-selection")),
-        ("state-NCharacterSelectScreen.json", Some("lobby")),
-        ("state-card-overlay.json", Some("card-overlay")),
-        (
-            "state-passive-card-overlay.json",
-            Some("passive-card-overlay"),
-        ),
-        ("state-event-room.json", Some("event-room")),
-        ("state-treasure-room.json", Some("treasure-room")),
-    ];
-
     write_snapshot(
         &run(&["sts2", "--json", "inspect", "actions"]).stdout,
         "inspect-actions.json",
@@ -714,36 +677,6 @@ fn update_cli_snapshots() {
         &run(&["sts2", "--json", "inspect", "ai-tools"]).stdout,
         "inspect-ai-tools.json",
     );
-
-    for (snapshot, scenario) in state_cases {
-        let config = match scenario {
-            Some(scenario) => write_raw_config(&format!(
-                "transport:\n  kind: mock\n  mockScenario: {scenario}\n"
-            )),
-            None => write_raw_config("transport:\n  kind: mock\n"),
-        };
-        if snapshot == "state-NCharacterSelectScreen.json" {
-            run(&[
-                "sts2",
-                "--json",
-                "--config",
-                config.path().to_str().expect("utf8 path"),
-                "dev",
-                "fixture",
-                "load",
-                "--path",
-                "../fixtures/multiplayer-ownership-host-local-seat.sts2.fixture.yaml",
-            ]);
-        }
-        let response = run(&[
-            "sts2",
-            "--json",
-            "--config",
-            config.path().to_str().expect("utf8 path"),
-            "state",
-        ]);
-        write_snapshot(&response.stdout, snapshot);
-    }
 }
 
 #[test]
