@@ -1537,11 +1537,15 @@ run_dotnet_format_style_selected() {
   local -a include_types=()
   classify_dotnet_format_includes "$command_name" include_paths include_types "$@"
 
-  local -a whitespace_argv=(dotnet format spirectl.sln whitespace --verify-no-changes)
-  local include
-  for include in "${include_paths[@]}"; do
-    whitespace_argv+=(--include "$include")
+  # dotnet format matches a directory only when it ends in a slash; without one it checks nothing and passes.
+  local -a include_argv=()
+  local include include_index
+  for include_index in "${!include_paths[@]}"; do
+    include="${include_paths[$include_index]}"
+    [[ "${include_types[$include_index]}" != directory ]] || include+=/
+    include_argv+=(--include "$include")
   done
+  local -a whitespace_argv=(dotnet format spirectl.sln whitespace --verify-no-changes "${include_argv[@]}")
   set +e
   "${whitespace_argv[@]}"
   local whitespace_status=$?
@@ -1558,7 +1562,6 @@ run_dotnet_format_style_selected() {
   local style_repo
   style_repo="$(mktemp -d "${TMPDIR:-/tmp}/spirectl-dotnet-format-style-repo.XXXXXX")"
   git -C "$repo_root" archive HEAD | tar -x -C "$style_repo"
-  local include_index
   for include_index in "${!include_paths[@]}"; do
     include="${include_paths[$include_index]}"
     mkdir -p "$style_repo/$(dirname "$include")"
@@ -1569,10 +1572,7 @@ run_dotnet_format_style_selected() {
   local report_dir
   report_dir="$(mktemp -d "${TMPDIR:-/tmp}/spirectl-dotnet-format-style.XXXXXX")"
 
-  local -a argv=(dotnet format spirectl.sln style --verify-no-changes --severity info --report "$report_dir")
-  for include in "${include_paths[@]}"; do
-    argv+=(--include "$include")
-  done
+  local -a argv=(dotnet format spirectl.sln style --verify-no-changes --severity info --report "$report_dir" "${include_argv[@]}")
 
   set +e
   (cd "$style_repo" && "${argv[@]}")

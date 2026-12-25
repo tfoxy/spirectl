@@ -48,6 +48,7 @@ seq -f '// line %g' 4 > "$repo_root/src/Untracked.cs"
 
 # Stand in for dotnet: whitespace is clean; style writes the canned report, if any, and exits with dotnet_status.
 dotnet() {
+  printf '%s\n' "$3 ${*: -1}" >> "$scratch/calls"
   [[ "$3" == style ]] || return 0
   while [[ "$1" != --report ]]; do shift; done
   if [[ -f "$scratch/report" ]]; then
@@ -138,8 +139,11 @@ for with_jq in true false; do
   report src/Untracked.cs:1:IDE0130
   check 0 ok src/Untracked.cs
 
+  # Without the slash dotnet format matches nothing in a directory, and the leg passes unchecked.
+  : > "$scratch/calls"
   report src/Existing.cs:5:IDE0301
   check 0 ok src
+  [[ "$(cat "$scratch/calls")" == $'whitespace src/\nstyle src/' ]] || { cat "$scratch/calls" >&2; exit 1; }
   report src/Existing.cs:6:IDE0301
   check 1 "$changed" src
   report src/Existing.cs:5:IDE0301 src/Untracked.cs:2:IDE0301
