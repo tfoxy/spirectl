@@ -3,7 +3,7 @@ pub(crate) fn execute_game_deploy_json(
     context: AppContext<'_>,
 ) -> Result<Value, AppError> {
     if args.restart {
-        guard_desktop_window(
+        guard_launch(
             context.config,
             "game deploy",
             &args.launch_args,
@@ -1034,18 +1034,21 @@ fn resolve_launch_command(
         let _ = fs::create_dir_all(&resolved);
         // `--user-dir` is kept so lifecycle process-matching can identify this
         // instance's game by its command line — but STS2 itself IGNORES it (it
-        // uses a custom user-dir name). The engine DOES honor `XDG_DATA_HOME`, so
-        // that is what actually isolates the instance's saves/settings/enabled-mods
-        // (`user://` becomes `<resolved>/SlayTheSpire2`). The mirror keeps the
-        // user's other XDG data (Vulkan, fonts, …) resolvable.
+        // uses a custom user-dir name). The engine DOES honor `XDG_DATA_HOME` on
+        // Linux and `APPDATA` on Windows, so that is what actually isolates the
+        // instance's saves/settings/enabled-mods (`user://` becomes
+        // `<resolved>/SlayTheSpire2`). macOS has no such variable, and
+        // `guard_launch` refuses the launch there. The mirror keeps the user's
+        // other XDG data (Vulkan, fonts, …) resolvable.
         game_args.insert(0, resolved.display().to_string());
         game_args.insert(0, "--user-dir".to_string());
         #[cfg(target_os = "linux")]
-        {
-            ensure_xdg_data_mirror(&resolved);
-            env.retain(|(key, _)| key != "XDG_DATA_HOME");
-            env.push(("XDG_DATA_HOME".to_string(), resolved.display().to_string()));
-        }
+        ensure_xdg_data_mirror(&resolved);
+        crate::host_paths::redirect_data_root(
+            crate::host_paths::current_host_platform(),
+            &mut env,
+            &resolved,
+        );
     }
 
     if agent_host_launch_enabled() {

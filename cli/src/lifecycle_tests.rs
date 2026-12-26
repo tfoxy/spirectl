@@ -4914,6 +4914,75 @@ fn window_guard_survives_a_test_profile_config_overlay() {
     assert!(overlaid.game.active_instance);
 }
 
+#[test]
+fn user_dir_guard_refuses_only_where_the_game_cannot_be_redirected() {
+    use crate::host_paths::HostPlatform;
+    let refusal = |platform, config: &AppConfig| {
+        guard_user_dir(platform, config, "game launch")
+            .err()
+            .map(|error| (error.exit_code, error.payload["error"].clone()))
+    };
+    let mut config = AppConfig::default();
+    assert!(refusal(HostPlatform::MacOs, &config).is_none());
+
+    config.game.user_dir = Some("profile".into());
+    assert!(refusal(HostPlatform::Linux, &config).is_none());
+    assert!(refusal(HostPlatform::Windows, &config).is_none());
+    let (exit_code, error) = refusal(HostPlatform::MacOs, &config).unwrap();
+    assert_eq!(exit_code, 2);
+    assert_eq!(error["code"], "user_dir_unsupported");
+    assert_eq!(error["configKey"], "game.userDir");
+
+    config.game.active_instance = true;
+    let (_, error) = refusal(HostPlatform::MacOs, &config).unwrap();
+    assert!(error["message"].as_str().unwrap().contains("--instance"));
+}
+
+/// Runs on every host: the launch either lands in the user dir or is refused before it is created.
+#[test]
+fn launch_never_runs_a_user_dir_against_the_players_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let user_dir = dir.path().join("user");
+    let mut config = AppConfig::default();
+    config.game.path = dir.path().display().to_string();
+    config.game.launch_executable = Some(dir.path().join("game").display().to_string());
+    config.game.user_dir = Some(user_dir.display().to_string());
+    // A data root configured by hand loses to the user dir, in any case on Windows.
+    let configured = dir.path().join("configured").display().to_string();
+    for name in ["XDG_DATA_HOME", "AppData"] {
+        config
+            .game
+            .launch_env
+            .insert(name.into(), configured.clone());
+    }
+
+    let preflight = preflight_launch(&config, &[], false, LaunchPolicy::ExplicitRelaunch);
+    if cfg!(target_os = "macos") {
+        let error = preflight.unwrap_err();
+        assert_eq!(error.payload["error"]["code"], "user_dir_unsupported");
+        assert!(!user_dir.exists());
+        return;
+    }
+    preflight.unwrap();
+    let layout = ResolvedLiveBridgeLayout {
+        game_path: dir.path().to_path_buf(),
+        assemblies_dir: dir.path().join("assemblies"),
+        mods_dir: dir.path().join("mods"),
+        mod_dir: dir.path().join("mods/spirectlbridge"),
+        endpoint: LiveBridgeEndpoint::UnixSocket(
+            dir.path().join("bridge.sock").display().to_string(),
+        ),
+        used_discovered_game_path: false,
+        derived_assemblies_dir_from_game_path: false,
+    };
+    let launch = resolve_launch_command(&config, &layout, &[], false).unwrap();
+    let game_env = launch.env.into_iter().collect();
+    assert_eq!(
+        crate::host_paths::sts2_game_user_data_root(&game_env),
+        Some(user_dir.join("SlayTheSpire2"))
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn window_guard_lets_an_attach_or_launch_reattach_to_a_running_game() {
@@ -4945,7 +5014,7 @@ fn window_guard_lets_an_attach_or_launch_reattach_to_a_running_game() {
         allow_window: false,
     };
     let refusal = |policy| {
-        preflight_launch_window(&config, &args.launch_args, args.allow_window, policy)
+        preflight_launch(&config, &args.launch_args, args.allow_window, policy)
             .err()
             .map(|error| error.payload["error"]["code"].clone())
     };
@@ -4965,7 +5034,7 @@ fn window_guard_lets_an_attach_or_launch_reattach_to_a_running_game() {
     // A bridge layout that no longer resolves does not hide the running game.
     let mut unresolved = config.clone();
     unresolved.game.assemblies_dir = Some(game.path().join("missing").display().to_string());
-    let unresolved_reattach = preflight_launch_window(
+    let unresolved_reattach = preflight_launch(
         &unresolved,
         &args.launch_args,
         args.allow_window,

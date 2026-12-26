@@ -3,7 +3,7 @@ pub(crate) fn execute_game_install_bridge_json(
     context: AppContext<'_>,
 ) -> Result<Value, AppError> {
     if args.restart {
-        guard_desktop_window(context.config, "game install-bridge", &[], args.allow_window)?;
+        guard_launch(context.config, "game install-bridge", &[], args.allow_window)?;
     }
     prepare_instance_game_mirror(context, "game install-bridge")?;
     let layout = resolve_live_bridge_layout(context.config, "game install-bridge")?;
@@ -98,9 +98,61 @@ pub(crate) fn execute_game_install_bridge_json(
     Ok(result)
 }
 
-/// Refuses a named-instance launch that would open a window on the desktop. It only reads, so
-/// every path that launches, or stops a game in order to launch it, calls it before seeding,
-/// mirroring, building, installing, stopping or writing anything.
+/// Refuses a launch that would use the player's own profile in place of the configured one, or
+/// open a named instance's window on the desktop. It only reads, so every path that launches, or
+/// stops a game in order to launch it, calls it before seeding, mirroring, building, installing,
+/// stopping or writing anything.
+fn guard_launch(
+    config: &AppConfig,
+    command_name: &str,
+    launch_args: &[String],
+    allow_window: bool,
+) -> Result<(), AppError> {
+    guard_user_dir(
+        crate::host_paths::current_host_platform(),
+        config,
+        command_name,
+    )?;
+    guard_desktop_window(config, command_name, launch_args, allow_window)
+}
+
+/// Refuses `game.userDir`, which a named instance also sets, on a host where the game cannot be
+/// pointed at it: the game would read and write the player's real saves and settings instead.
+fn guard_user_dir(
+    platform: crate::host_paths::HostPlatform,
+    config: &AppConfig,
+    command_name: &str,
+) -> Result<(), AppError> {
+    let Some(user_dir) = config.game.user_dir.as_deref() else {
+        return Ok(());
+    };
+    if crate::host_paths::data_root_env_name(platform).is_some() {
+        return Ok(());
+    }
+    let (config_key, setting, remedy) = if config.game.active_instance {
+        (
+            "instances.default",
+            "a named instance",
+            "drop --instance, SPIRECTL_INSTANCE or instances.default",
+        )
+    } else {
+        ("game.userDir", "game.userDir", "remove game.userDir")
+    };
+    Err(AppError {
+        exit_code: 2,
+        payload: json!({
+            "error": {
+                "code": "user_dir_unsupported",
+                "command": command_name,
+                "configKey": config_key,
+                "userDir": resolve_runtime_path(user_dir).display().to_string(),
+                "message": format!("refusing to launch with {setting}: on macOS the game cannot be given its own data folder, so it would use your real saves and settings. To launch with your normal profile, {remedy}.")
+            }
+        }),
+    })
+}
+
+/// Refuses a named-instance launch that would open a window on the desktop.
 fn guard_desktop_window(
     config: &AppConfig,
     command_name: &str,
@@ -167,15 +219,14 @@ fn selects_headless_display<'a>(args: impl IntoIterator<Item = &'a String>) -> b
     headless
 }
 
-/// [`guard_desktop_window`] for a launch request: one that only reattaches to a running game opens
-/// no window.
-fn preflight_launch_window(
+/// [`guard_launch`] for a launch request: one that only reattaches to a running game starts nothing.
+fn preflight_launch(
     config: &AppConfig,
     launch_args: &[String],
     allow_window: bool,
     policy: LaunchPolicy,
 ) -> Result<(), AppError> {
-    let Err(refusal) = guard_desktop_window(config, "game launch", launch_args, allow_window) else {
+    let Err(refusal) = guard_launch(config, "game launch", launch_args, allow_window) else {
         return Ok(());
     };
     if policy == LaunchPolicy::AttachOrLaunch && launch_target_is_running(config, "game launch") {
@@ -184,17 +235,17 @@ fn preflight_launch_window(
     Err(refusal)
 }
 
-/// [`guard_desktop_window`] for a workflow that installs or deploys before it launches, so that a
+/// [`guard_launch`] for a workflow that installs or deploys before it launches, so that a
 /// refused launch leaves nothing installed. A restarting deploy stops the game and starts another,
 /// so a running one does not excuse it.
-pub(crate) fn preflight_workflow_launch_window(
+pub(crate) fn preflight_workflow_launch(
     config: &AppConfig,
     restarting_deploy: bool,
 ) -> Result<(), AppError> {
     if restarting_deploy {
-        return guard_desktop_window(config, "game deploy", &[], false);
+        return guard_launch(config, "game deploy", &[], false);
     }
-    preflight_launch_window(config, &[], false, LaunchPolicy::AttachOrLaunch)
+    preflight_launch(config, &[], false, LaunchPolicy::AttachOrLaunch)
 }
 
 /// Read-only form of the launch's process match: resolving a whole launch command creates the user
@@ -258,7 +309,7 @@ fn prepare_instance_for_command(
     let Some(_) = context.instance else {
         return Ok(());
     };
-    // Seed the per-instance Godot user-data (the XDG_DATA_HOME target) before the
+    // Seed the per-instance Godot user-data (the game's redirected data root) before the
     // game boots so a fresh instance has already accepted the one-time mods
     // warning and carries the bridge-enabled mod list — otherwise STS2 skips every
     // mod, including the bridge. Applies to shared and isolated instances alike.
@@ -735,7 +786,7 @@ fn execute_game_launch_with_policy_json(
     policy: LaunchPolicy,
     settings_policy: InstanceSettingsPolicy,
 ) -> Result<Value, AppError> {
-    preflight_launch_window(
+    preflight_launch(
         context.config,
         &args.launch_args,
         args.allow_window,
@@ -897,7 +948,7 @@ fn execute_game_launch_attempt_json(
     };
 
     // Every path from here spawns. A game the preflight saw running may have exited since.
-    guard_desktop_window(
+    guard_launch(
         context.config,
         "game launch",
         &args.launch_args,

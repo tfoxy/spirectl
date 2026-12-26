@@ -745,7 +745,7 @@ fn execute_project_profile_run_json(
         let started = Instant::now();
         let allowed = match window_check {
             Some((first_install, restarting_deploy)) if first_install == index => {
-                lifecycle::preflight_workflow_launch_window(context.config, restarting_deploy)
+                lifecycle::preflight_workflow_launch(context.config, restarting_deploy)
             }
             _ => Ok(()),
         };

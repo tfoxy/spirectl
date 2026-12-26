@@ -764,8 +764,9 @@ pub struct GameConfig {
     pub resources_dir: Option<String>,
     pub mods_dir: Option<String>,
     /// Optional data home override. The game ignores `--user-dir`, so launches
-    /// set `XDG_DATA_HOME` and store saves, settings, caches, and logs under
-    /// `<userDir>/SlayTheSpire2`. Multi-instance launches set this per instance.
+    /// set `XDG_DATA_HOME` (Linux) or `APPDATA` (Windows) and store saves, settings,
+    /// caches, and logs under `<userDir>/SlayTheSpire2`. macOS has no such variable, so
+    /// launches there are refused. Multi-instance launches set this per instance.
     pub user_dir: Option<String>,
     /// Seed a plain userDir from the host profile when it has no profile yet.
     /// Instance seeding is independent of this setting.

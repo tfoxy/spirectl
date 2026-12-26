@@ -2403,7 +2403,8 @@ table or user-data layout, the coverage differs:
 | `game close` / `game kill` / `game deploy --restart` | `/proc` + signals | `Get-CimInstance Win32_Process` (falling back to `tasklist`) + `taskkill` | needs `game.stopCommand` |
 | Local Godot/STS2 log diagnostics | `$XDG_DATA_HOME` | `%APPDATA%` | `~/Library/Application Support` |
 | Mod load-order (`game mods settings`, `game.modLoadout`) | yes | yes | yes |
-| `--instance` isolated builds (`--isolated-build`) | yes | no (needs symlinks) | yes |
+| Own game data (`game.userDir`, `--instance`) | `XDG_DATA_HOME` | `APPDATA` | no, launch is refused |
+| `--instance` isolated builds (`--isolated-build`) | yes | no (needs symlinks) | no, launch is refused |
 
 Notes:
 
@@ -2454,7 +2455,9 @@ Notes:
 - If `game.resourcesDir` is unset, `sts2 code scene-*` uses the resolved game path as the static resource root.
 - `game.resourcesDir` should point at an accessible Godot resource tree or extracted install root containing supported `.tscn`, `.escn`, `.tres`, `.scn`, `.res`, and `.pck` inputs.
 - If `game.modsDir` is unset, live bridge tooling defaults it to `<resolved game path>/mods`.
-- `game.userDir` redirects the game data home through `XDG_DATA_HOME`; saves, settings, caches, and logs live under `<userDir>/SlayTheSpire2`. The game ignores `--user-dir` as an isolation mechanism. Settings discovery and bridge installation use this same data root. Plain user directories with an existing Steam or default profile are never seeded from the host; `game.seedUserDir: false` also disables seeding empty directories.
+- `game.userDir` redirects the game data home through `XDG_DATA_HOME` on Linux and `APPDATA` on Windows, over any value in `game.launchEnv`; saves, settings, caches, and logs live under `<userDir>/SlayTheSpire2`. The game ignores `--user-dir` as an isolation mechanism. Settings discovery and bridge installation use this same data root. Plain user directories with an existing Steam or default profile are never seeded from the host; `game.seedUserDir: false` also disables seeding empty directories.
+- On macOS nothing redirects only the game's data, so a launch with `game.userDir` or a named instance (`--instance`, `SPIRECTL_INSTANCE`, or `instances.default`) is refused with `user_dir_unsupported` (exit 2) instead of using your real saves and settings. The refusal comes before anything is seeded, mirrored, built, installed, stopped or written, and covers every command that launches or restarts the game.
+- On Windows, a mod that looks up its folders through .NET (`Environment.GetFolderPath`) rather than `user://` ignores `APPDATA`, so its files stay shared between user dirs.
 - The game's logs, read to explain a bridge that cannot be reached, are looked for under the data root of the game: `game.userDir` when set, otherwise the one the game derives from its environment, with `game.launchEnv` applied over the CLI's. The CLI's own data root is searched too, and the most recently written log that names the failure wins.
 - If `game.modLoadout.enabled` is unset, `game launch` leaves STS2 mod settings untouched. Set it to `[]` to launch with STS2's native `nomods` arg, or set specific mod ids to temporarily enable only those discovered mods through `settings.save`.
 - An allowlist also covers Steam Workshop mods discovered under `steamapps/workshop/content/2868840` in the game's Steam library. For a game copy outside Steam, the CLI uses the first installed STS2 library found through Steam metadata. Manifest `id` values are mod ids; the numeric Workshop directory names are not. Excluded Workshop mods missing from `mod_list` receive entries with `is_enabled: false` and `source: "steam_workshop"`. Existing entries keep their source and follow the same allowlist. Workshop files are read only.
@@ -2523,12 +2526,12 @@ transport:
 
 ## Multi-Instance
 
-`--instance <name>` lets several game instances run in parallel without colliding, so multiple agents can each drive their own game. `SPIRECTL_INSTANCE` and `instances.default` can select the same active instance without repeating the flag in every command; explicit `--instance` / `SPIRECTL_INSTANCE` overrides `instances.default`.
+`--instance <name>` lets several game instances run in parallel without colliding, so multiple agents can each drive their own game. `SPIRECTL_INSTANCE` and `instances.default` can select the same active instance without repeating the flag in every command; explicit `--instance` / `SPIRECTL_INSTANCE` overrides `instances.default`. macOS cannot launch named instances: see `game.userDir` above.
 
 A name deterministically fans out into per-instance state — no shared runtime registry is required to connect, because any later invocation with the same `--instance <name>` re-derives the same socket:
 
 - bridge socket: `<repo>/.sts2/ipc/<name>.sock` (overlaid onto `transport.ipcPath`)
-- Godot user-dir: `<instances.dir>/<name>/user` (passed to the game as `--user-dir`, isolating saves, settings, `settings.save` mod load order, shader cache, and logs)
+- Godot user-dir: `<instances.dir>/<name>/user` (applied like `game.userDir`, and passed as `--user-dir` so the process can be recognised, isolating saves, settings, `settings.save` mod load order, shader cache, and logs)
 - registry entry: `<instances.dir>/<name>/instance.json` (powers `game instances` and instance-scoped `close`)
 
 `instances.dir` defaults to `./.sts2/instances` and is configurable. `instances.isolatedBuild: true` makes the configured or explicit active instance use isolated-build mode by default, while `--isolated-build` can force isolated mode for one invocation. Instance names must match `[A-Za-z0-9._-]+` (not starting with `.`); `auto` allocates a random `i-XXXXXXXX` name, and `auto`/`all` are reserved.
@@ -2547,7 +2550,7 @@ instances:
 Modes:
 
 - **Shared (default):** all instances share one install and `<install>/mods` with the same bridge build; only the socket and user-dir differ. This is the common case for running the current bridge in parallel.
-- **Isolated (`--isolated-build`, Unix only):** the instance also gets its own game mirror under `<instances.dir>/<name>/game` — the big install files are symlinked, the executable is a real hardlink/copy (so `OS.GetExecutablePath()` resolves into the mirror and the game reads the mirror's `mods/`), and `mods/` is real with every shared mod symlinked except `spirectlbridge`, which `install-bridge` deploys as a real per-instance build. Use this to run a *different* bridge build alongside others.
+- **Isolated (`--isolated-build`, Linux only):** the instance also gets its own game mirror under `<instances.dir>/<name>/game` — the big install files are symlinked, the executable is a real hardlink/copy (so `OS.GetExecutablePath()` resolves into the mirror and the game reads the mirror's `mods/`), and `mods/` is real with every shared mod symlinked except `spirectlbridge`, which `install-bridge` deploys as a real per-instance build. Use this to run a *different* bridge build alongside others.
 
 Behavior notes:
 

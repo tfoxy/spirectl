@@ -169,6 +169,32 @@ pub(crate) fn short_runtime_dir() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
+/// The variable that moves the game's data root and nothing else, or `None` on macOS, where only
+/// `HOME` would move it, together with everything else the process looks up there.
+pub(crate) fn data_root_env_name(platform: HostPlatform) -> Option<&'static str> {
+    match platform {
+        HostPlatform::Windows => Some("APPDATA"),
+        HostPlatform::MacOs => None,
+        HostPlatform::Linux => Some("XDG_DATA_HOME"),
+    }
+}
+
+/// Points a game launched with `env` at `data_root`, replacing any value `env` already gives it.
+pub(crate) fn redirect_data_root(
+    platform: HostPlatform,
+    env: &mut Vec<(String, String)>,
+    data_root: &std::path::Path,
+) {
+    let Some(name) = data_root_env_name(platform) else {
+        return;
+    };
+    env.retain(|(key, _)| {
+        // Windows ignores the case of environment names.
+        !(key == name || platform == HostPlatform::Windows && key.eq_ignore_ascii_case(name))
+    });
+    env.push((name.to_string(), data_root.display().to_string()));
+}
+
 /// Godot's data path per platform:
 /// Linux honors an absolute `XDG_DATA_HOME` (which is also how per-instance isolation
 /// works), Windows uses roaming `%APPDATA%`, macOS uses
@@ -314,6 +340,33 @@ mod tests {
             ),
             Some(PathBuf::from("/home/tester/.local/share"))
         );
+    }
+
+    #[test]
+    fn redirecting_the_data_root_replaces_what_launch_env_set() {
+        let redirected = |platform, name: &str| {
+            let mut env = vec![
+                (name.to_string(), "/configured".to_string()),
+                ("OTHER".to_string(), "kept".to_string()),
+            ];
+            redirect_data_root(platform, &mut env, std::path::Path::new("/instance"));
+            // The game's own rule has to land on the redirected root.
+            let root = game_data_root_for(platform, &env.iter().cloned().collect(), &lookup(&[]));
+            assert!(env.contains(&("OTHER".to_string(), "kept".to_string())));
+            (env.len(), root)
+        };
+        let instance = Some(PathBuf::from("/instance"));
+        assert_eq!(
+            redirected(HostPlatform::Linux, "XDG_DATA_HOME"),
+            (2, instance.clone())
+        );
+        assert_eq!(
+            redirected(HostPlatform::Windows, "APPDATA"),
+            (2, instance.clone())
+        );
+        assert_eq!(redirected(HostPlatform::Windows, "AppData"), (2, instance));
+        // Nothing to redirect with: the environment stays as it was.
+        assert_eq!(redirected(HostPlatform::MacOs, "XDG_DATA_HOME"), (2, None));
     }
 
     #[test]

@@ -9,8 +9,8 @@ game:
   assembliesDir: /path/to/SlayTheSpire2/data_sts2_<platform>
   resourcesDir: /path/to/SlayTheSpire2
   modsDir: /path/to/SlayTheSpire2/mods
-  # Optional data home override via XDG_DATA_HOME; saves/settings/logs live in
-  # <userDir>/SlayTheSpire2. `--instance <name>` sets this automatically.
+  # Optional data home override (Linux and Windows; macOS refuses to launch
+  # with it); saves/settings/logs live in <userDir>/SlayTheSpire2. `--instance <name>` sets this automatically.
   # userDir: /path/to/profile-data-home
   # Plain userDir is seeded from the host only when no steam/*/settings.save or
   # default/*/settings.save exists. .spirectl-seeded prevents later copies.

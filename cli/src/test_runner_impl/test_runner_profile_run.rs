@@ -193,7 +193,7 @@ fn execute_profile_preflight(
         .is_some_and(|deploy| deploy.restart);
     let installs_first = profile.preflight.deploy_bridge || profile.preflight.deploy.is_some();
     if restarting_deploy || (profile.preflight.launch && installs_first) {
-        preflight_workflow_launch_window(context.config, restarting_deploy).map_err(|error| {
+        preflight_workflow_launch(context.config, restarting_deploy).map_err(|error| {
             let command = if restarting_deploy {
                 "game deploy"
             } else {

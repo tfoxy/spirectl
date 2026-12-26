@@ -17,7 +17,7 @@ use crate::diagnostics::{execute_diagnostics_json, execute_log_health_json};
 use crate::hot_reload::{execute_mod_reload_json, execute_mod_reload_status_json};
 use crate::lifecycle::{
     execute_game_attach_json, execute_game_deploy_json, execute_game_install_bridge_json,
-    execute_game_launch_with_args_json, preflight_workflow_launch_window,
+    execute_game_launch_with_args_json, preflight_workflow_launch,
 };
 use crate::project::{HookInvocationContext, execute_project_hook_run_json};
 use crate::{
