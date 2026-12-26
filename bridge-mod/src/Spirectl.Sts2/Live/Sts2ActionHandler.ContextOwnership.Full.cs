@@ -7,9 +7,11 @@ using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
+using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves;
 using Spirectl.Sts2.Core.Actions;
 using Spirectl.Sts2.Core.Logging;
 using System.Diagnostics.CodeAnalysis;
@@ -493,6 +495,50 @@ public sealed partial class Sts2ActionHandler
     private static bool TrySetReady(LoadRunLobby lobby, bool ready)
     {
         lobby.SetReady(ready);
+        return true;
+    }
+
+    private static bool TrySetLocalReady(LobbyActionContext context, bool ready)
+    {
+        if (context.StartRunLobby is { } startRunLobby)
+        {
+            return SetLocalReady(
+                ready,
+                () => TryPressLobbyReadyButton(context, ready),
+                () => startRunLobby.LocalPlayer.isReady,
+                value => TrySetReady(startRunLobby, value));
+        }
+
+        return context.LoadRunLobby is { } loadRunLobby
+            && SetLocalReady(
+                ready,
+                () => TryPressLobbyReadyButton(context, ready),
+                () => loadRunLobby.IsPlayerReady(loadRunLobby.NetService.NetId),
+                value => TrySetReady(loadRunLobby, value));
+    }
+
+    // Changing the lobby alone leaves the screen on its old buttons, so press the screen's own button and
+    // change the lobby directly only when the press was not possible or did not take effect.
+    internal static bool SetLocalReady(bool ready, Func<bool> pressButton, Func<bool> isReady, Func<bool, bool> setReady)
+        => (pressButton() && isReady() == ready) || setReady(ready);
+
+    private static bool TryPressLobbyReadyButton(LobbyActionContext context, bool ready)
+    {
+        // On a profile that was never asked about tutorials, the start-run Ready button asks that question
+        // instead of readying.
+        if (ready && context.StartRunLobby is not null && !SaveManager.Instance.SeenFtue("accept_tutorials_ftue"))
+        {
+            return false;
+        }
+
+        if (context.ScreenObject is not Godot.Node screen
+            || !Godot.GodotObject.IsInstanceValid(screen)
+            || screen.GetNodeOrNull<NClickableControl>(ready ? "ConfirmButton" : "UnreadyButton") is not { } button)
+        {
+            return false;
+        }
+
+        button.ForceClick();
         return true;
     }
 

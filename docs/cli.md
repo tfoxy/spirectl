@@ -614,6 +614,7 @@ These semantic actions route through the runtime bridge contract.
 - `use-potion`: executable in combat for currently usable potion ids from `state.combat.potions[]`, with `targetId` required when the chosen potion surfaces legal combat targets
 - `ready`: executable in multiplayer lobby screens when the local player can currently ready up
 - `unready`: executable in multiplayer lobby screens when the local player is already ready
+- For the local player, `ready` and `unready` press the screen's own buttons, so the screen matches the lobby afterwards. On a profile that has not answered the game's tutorial question yet, `ready` changes only the lobby.
 - `select-character`: executable in multiplayer start-run and load-run lobbies for visible, unlocked, not-already-selected characters
 
 For live main-menu state, `choices` may still show `menu:start-run` even when `availableActions` omits it. When that happens, `state.notices[]` includes `main-menu-start-run-hook-unavailable`, and a forced `sts2 act choose --choice menu:start-run` failure reports the active screen class plus the resolved hook path, checked probe paths, and present candidates from the bridge inspection result.

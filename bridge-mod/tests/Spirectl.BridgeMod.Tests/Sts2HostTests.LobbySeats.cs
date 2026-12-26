@@ -60,6 +60,39 @@ public sealed partial class Sts2HostTests
         Assert.Equal([true, false], seatValues);
     }
 
+    [Theory]
+    [InlineData(true, true, true, new[] { "press" })]
+    [InlineData(false, true, true, new[] { "press" })]
+    [InlineData(true, false, false, new[] { "press", "set=True" })] // no button to press
+    [InlineData(true, true, false, new[] { "press", "set=True" })] // pressed, but the lobby did not change
+    [InlineData(false, true, false, new[] { "press", "set=False" })]
+    public void ActionHandlerLocalReadyPressesTheScreenButtonBeforeChangingTheLobby(
+        bool ready, bool canPress, bool pressTakesEffect, string[] expected)
+    {
+        List<string> calls = [];
+        var isReady = !ready;
+
+        var result = Sts2ActionHandler.SetLocalReady(
+            ready,
+            () =>
+            {
+                calls.Add("press");
+                isReady = pressTakesEffect ? ready : isReady;
+                return canPress;
+            },
+            () => isReady,
+            value =>
+            {
+                calls.Add($"set={value}");
+                isReady = value;
+                return true;
+            });
+
+        Assert.True(result);
+        Assert.Equal(ready, isReady);
+        Assert.Equal(expected, calls);
+    }
+
     private static ActionExecutionResult ExecuteSeatReady(
         bool ready,
         bool wasReady,

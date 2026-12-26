@@ -898,9 +898,7 @@ public sealed partial class Sts2ActionHandler
                 "The local player must be present, unready, and have a selected character.");
         }
 
-        var executed = lobbyContext.StartRunLobby is not null
-            ? TrySetReady(lobbyContext.StartRunLobby, true)
-            : lobbyContext.LoadRunLobby is not null && TrySetReady(lobbyContext.LoadRunLobby, true);
+        var executed = TrySetLocalReady(lobbyContext, true);
         if (!executed)
         {
             return LobbyRuntimeFailure(
@@ -955,9 +953,7 @@ public sealed partial class Sts2ActionHandler
                 "The local player must already be ready.");
         }
 
-        var executed = lobbyContext.StartRunLobby is not null
-            ? TrySetReady(lobbyContext.StartRunLobby, false)
-            : lobbyContext.LoadRunLobby is not null && TrySetReady(lobbyContext.LoadRunLobby, false);
+        var executed = TrySetLocalReady(lobbyContext, false);
         if (!executed)
         {
             return LobbyRuntimeFailure(
