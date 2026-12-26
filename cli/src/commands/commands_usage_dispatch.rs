@@ -440,17 +440,16 @@ fn resolve_instance_and_config(
         instance_env.is_some(),
         instance_ctx.as_ref(),
     );
-    // Point the bridge's failure-log scans at THIS run's game user dir — the
-    // instance's, or one the config names — before any bridge call can fail.
-    // Both `run_cli` and `run_cli_streaming` come through here, so this is the
-    // one place that sees the effective config for every command.
-    bridge::set_live_log_data_root(
-        effective_config
-            .game
-            .user_dir
-            .as_deref()
-            .map(std::path::PathBuf::from),
-    );
+    // Point the bridge's failure-log scans at THIS run's game data root — the
+    // instance's or configured user dir, else the one `game.launchEnv` gives the
+    // game — before any bridge call can fail. Both `run_cli` and
+    // `run_cli_streaming` come through here, so this is the one place that sees
+    // the effective config for every command.
+    let game = &effective_config.game;
+    bridge::set_live_log_data_root(match game.user_dir.as_deref() {
+        Some(user_dir) => Some(std::path::PathBuf::from(user_dir)),
+        None => crate::host_paths::game_user_data_root(&game.launch_env),
+    });
     Ok((loaded_config, effective_config, instance_ctx))
 }
 

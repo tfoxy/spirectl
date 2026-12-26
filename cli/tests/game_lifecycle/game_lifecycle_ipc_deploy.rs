@@ -807,6 +807,80 @@ fn live_ipc_surfaces_recent_bootstrap_failure_from_godot_log() {
     );
 }
 
+/// The logs are looked for where the game writes them: `game.userDir` when set, else the data root
+/// the game derives from `game.launchEnv` over the CLI's environment, and then the CLI's own.
+#[cfg(target_os = "linux")]
+#[test]
+fn live_ipc_reads_the_log_under_the_data_root_of_the_games_environment() {
+    for (launch_env_set, user_dir_set, logged, expected) in [
+        (true, false, &["game"][..], "game"),
+        (true, false, &["cli"][..], "cli"),
+        (false, false, &["cli", "game"][..], "cli"),
+        (true, true, &["user", "game"][..], "user"),
+    ] {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let log_path = |root: &str| {
+            workspace
+                .path()
+                .join(root)
+                .join("godot/app_userdata/Slay the Spire 2/logs/godot.log")
+        };
+        // Oldest first: a root that must not be searched holds a newer log than the expected one.
+        for (index, root) in logged.iter().enumerate() {
+            let path = log_path(root);
+            let age = Duration::from_secs((logged.len() - index) as u64);
+            fs::create_dir_all(path.parent().expect("logs dir")).expect("logs dir");
+            fs::write(&path, "[spirectl] Live bridge host failed: boom\n").expect("write log");
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(std::time::SystemTime::now() - age))
+                .expect("set log time");
+        }
+
+        let data_root = |root: &str| workspace.path().join(root).display().to_string();
+        let mut game = GameConfig::default();
+        if launch_env_set {
+            game.launch_env
+                .insert("XDG_DATA_HOME".to_string(), data_root("game"));
+        }
+        if user_dir_set {
+            game.user_dir = Some(data_root("user"));
+        }
+        let config = write_config(&AppConfig {
+            game,
+            transport: sts2::TransportConfig {
+                kind: TransportKind::Ipc,
+                ipc_path: Some(data_root("missing.sock")),
+                ..sts2::TransportConfig::default()
+            },
+            ..AppConfig::default()
+        });
+
+        let payload = run_error_json_in_dir_with_env(
+            workspace.path(),
+            &[
+                "--json",
+                "--config",
+                config.path().to_str().expect("utf8"),
+                "state",
+            ],
+            &[("XDG_DATA_HOME", &data_root("cli"))],
+        );
+
+        let case = format!("launchEnv {launch_env_set}, userDir {user_dir_set}, {logged:?}");
+        assert_eq!(payload["error"]["code"], "bridge_bootstrap_failed", "{case}");
+        let details = payload["error"]["details"].as_array().expect("details");
+        assert!(
+            details.iter().any(|detail| {
+                detail["field"] == "logPath"
+                    && detail["value"] == log_path(expected).to_string_lossy().as_ref()
+            }),
+            "{case}: expected the {expected} log, got {details:?}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn live_ipc_ignores_undecodable_recent_log_when_older_recent_log_contains_bootstrap_failure() {

@@ -70,24 +70,25 @@ thread_local! {
     static MOCK_LOADED_LOCKED_CHARACTERS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static MOCK_PRESERVE_LOADED_FIXTURE_ON_NEXT_RUN: RefCell<bool> = const { RefCell::new(false) };
 
-    /// The game's resolved `--user-dir`, when this run has one. Read by the log
+    /// The data root the game writes its logs under, when this run knows it. Read by the log
     /// scans behind the bridge's own error reporting.
     static LIVE_LOG_DATA_ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
-/// Point the bridge's log scans at the game's user dir for this CLI run.
+/// Point the bridge's log scans at the game's data root for this CLI run.
 ///
 /// The scans exist to turn "the bridge is not reachable" into the bridge's OWN
-/// failure line, which the game writes under its user dir. With `--instance`
-/// (or any config setting `game.userDir`) that is NOT where this process's
-/// environment resolves to, so without this the scan reads the operator's
-/// default directory, finds nothing, and every instance bootstrap failure is
-/// reported as a bare missing socket instead of the reason it is missing.
+/// failure line, which the game writes under its data root. With `--instance`
+/// (or any config setting `game.userDir`), or a `game.launchEnv` that moves the
+/// root, that is NOT where this process's environment resolves to, so without
+/// this the scan reads the operator's default directory, finds nothing, and every
+/// such bootstrap failure is reported as a bare missing socket instead of the
+/// reason it is missing.
 ///
 /// Set once per run from the already-resolved effective config, alongside the
 /// other run-scoped state above, rather than threaded through
 /// `RuntimeBridgeClient::from_config` — that takes only a `TransportConfig` and
-/// so cannot see `game.userDir`.
+/// so cannot see the `game` config.
 pub(crate) fn set_live_log_data_root(root: Option<PathBuf>) {
     LIVE_LOG_DATA_ROOT.with(|slot| {
         *slot.borrow_mut() = root;

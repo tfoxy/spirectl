@@ -50,10 +50,14 @@ pub(crate) fn sts2_user_data_root() -> Option<PathBuf> {
     user_data_root().map(|root| root.join(STS2_USER_DATA_DIR_NAME))
 }
 
+/// The data root of a game launched with `launch_env` over this process's environment.
+pub(crate) fn game_user_data_root(launch_env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    game_data_root_for(current_host_platform(), launch_env, &env_path)
+}
+
 /// Where a game launched with `launch_env` over this process's environment writes `user://`.
 pub(crate) fn sts2_game_user_data_root(launch_env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    game_data_root_for(current_host_platform(), launch_env, &env_path)
-        .map(|root| root.join(STS2_USER_DATA_DIR_NAME))
+    game_user_data_root(launch_env).map(|root| root.join(STS2_USER_DATA_DIR_NAME))
 }
 
 fn game_data_root_for(
@@ -87,11 +91,12 @@ pub(crate) fn instance_cache_root() -> Option<PathBuf> {
 /// Directories holding the game's own `godot*.log` files.
 ///
 /// `extra_data_root` is a second data root to search alongside the one this
-/// process's environment resolves to — the game's `--user-dir` when one is in
-/// play. A `--user-dir` occupies exactly the position of the platform data root
-/// (`user://` = `<root>/SlayTheSpire2`), so the same derivation applies to both.
-/// Without it an instance's logs are invisible: the CLI resolves the root from
-/// its OWN environment, while the game wrote under the instance's user dir, so
+/// process's environment resolves to — the game's `game.userDir`, else the root
+/// its `game.launchEnv` gives it. A user dir occupies exactly the position of the
+/// platform data root (`user://` = `<root>/SlayTheSpire2`), so the same
+/// derivation applies to both. Without it an instance's logs are invisible: the
+/// CLI resolves the root from its OWN environment, while the game wrote under the
+/// instance's user dir, so
 /// every log scan reads the operator's default directory instead. See
 /// [`sts2_log_dirs_for`].
 pub(crate) fn sts2_log_dirs(extra_data_root: Option<&std::path::Path>) -> Vec<PathBuf> {
