@@ -621,7 +621,7 @@ mod tests {
             .unwrap();
         assert_eq!(a.socket, b.socket);
         assert_eq!(a.user_dir, b.user_dir);
-        assert!(a.socket.ends_with("/.sts2/ipc/alpha.sock"));
+        assert!(Path::new(&a.socket).ends_with(".sts2/ipc/alpha.sock"));
         assert!(!a.isolated);
     }
 
