@@ -471,6 +471,8 @@
     <Compile Include="Live/Sts2SceneAnimationBinding.cs" />
     <Compile Include="Live/Sts2SceneAnimationCallbacks.cs" />
     <Compile Include="Live/Sts2ScreenLocator.cs" />
+    <Compile Include="Live/Sts2MixedLobbyStartHooks.cs" />
+    <Compile Include="Live/Sts2SeatLifetimeHooks.cs" />
     <Compile Include="Live/Sts2ShaderMaterialInspector.cs" />
     <Compile Include="Live/Sts2ShopScreenInspector.cs" />
     <Compile Include="Live/Sts2SpineAnimationHooks.cs" />
@@ -543,9 +545,13 @@
     <Sts2EmbeddedExcluded Include="Live/Sts2ReferenceDataProvider.cs" />
 
     <!-- Synthetic host-local seats: the watchers arm only on synthetic-seat demand, and the only code that
-         registers a synthetic seat is the lobby-join action the embedded dispatcher does not carry. -->
+         registers a synthetic seat is the lobby-join action the embedded dispatcher does not carry. The
+         lifetime hooks end those registrations and the mixed-lobby start hook guards lobbies holding them,
+         so neither has anything to do there. -->
     <Sts2EmbeddedExcluded Include="Live/Sts2HostLocalSeatSyncWatcher.cs" />
     <Sts2EmbeddedExcluded Include="Live/Sts2HostLocalSeatTurnWatcher.cs" />
+    <Sts2EmbeddedExcluded Include="Live/Sts2MixedLobbyStartHooks.cs" />
+    <Sts2EmbeddedExcluded Include="Live/Sts2SeatLifetimeHooks.cs" />
 
     <!-- The VFX-spawn hook: a Harmony postfix on the game's generic add-child helper that only feeds the
          combat-event hub, which nothing in an embedder subscribes to. -->

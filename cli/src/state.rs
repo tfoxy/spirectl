@@ -75,6 +75,9 @@ fn character_select_lobby_json(value: &bridge::proto::StateCharacterSelectLobby)
     if let Some(cap) = value.max_blitz_ascension {
         payload["maxBlitzAscension"] = json!(cap);
     }
+    if let Some(reason) = &value.ready_blocked_reason {
+        payload["readyBlockedReason"] = json!(reason);
+    }
     payload
 }
 
@@ -1159,10 +1162,11 @@ pub(crate) fn state_schema_json() -> Value {
             "blockingModal": {"nullable": true, "fields": ["id", "kind", "typeName", "title", "body", "buttons"], "buttonFields": ["id", "label"]},
             "unsupportedScreens": "All screens return the envelope; characterSelect is null outside start-run (including Blitz) and load-run lobby scenes, and run is null unless RunManager has an active run.",
             "characterSelect": {
-                "lobby": ["netGameType", "localPlayerId", "hostPlayerId", "connectingPlayerCount", "ascension", "maxAscension", "act1", "seed", "modifierIds", "players", "maxPlayers", "gameMode", "maxBlitzAscension"],
+                "lobby": ["netGameType", "localPlayerId", "hostPlayerId", "connectingPlayerCount", "ascension", "maxAscension", "act1", "seed", "modifierIds", "players", "maxPlayers", "gameMode", "maxBlitzAscension", "readyBlockedReason"],
                 "players": ["id", "slotId", "characterId", "isReady", "maxMultiplayerAscensionUnlocked", "displayName", "maxBlitzAscensionUnlocked"],
                 "ascensionSemantics": "Lobby ascension/maxAscension are the current game mode's selection/cap; load-run lobbies retain the saved ascension with maxAscension 0. Player maxMultiplayerAscensionUnlocked is Standard-only.",
                 "optionalV113Fields": "gameMode uses run.gameMode spelling; maxBlitzAscension is the start-run roster minimum (absent if empty); players[].maxBlitzAscensionUnlocked is the per-seat Blitz cap. All are omitted on older lanes; load-run lobbies expose only gameMode.",
+                "readyBlockedReason": "Why nobody in this start-run lobby may ready or start right now, naming the players concerned; omitted when nothing blocks it.",
                 "characterButtons": ["id", "characterId", "isLocked"],
                 "view": ["playerId", "selectedCharacterButtonId"],
                 "view.playerId": "The player whose local presentation perspective is being rendered.",
@@ -1189,7 +1193,7 @@ pub(crate) fn state_schema_json() -> Value {
                 "modelPayloads": "Names, descriptions, localization text, portraits, icons, and static card/relic/character metadata stay in models."
             },
             "computedValues": {
-                "characterSelect.isBeginningRun": "state.characterSelect.lobby.connectingPlayerCount == 0 && state.characterSelect.lobby.players.length > 0 && state.characterSelect.lobby.players.every(player => player.isReady)",
+                "characterSelect.isBeginningRun": "!state.characterSelect.lobby.readyBlockedReason && state.characterSelect.lobby.connectingPlayerCount == 0 && state.characterSelect.lobby.players.length > 0 && state.characterSelect.lobby.players.every(player => player.isReady)",
                 "characterSelect.selectedButton": "state.characterSelect.characterButtons.find(button => button.id == state.characterSelect.view.selectedCharacterButtonId)",
                 "characterSelect.localPlayer": "state.characterSelect.lobby.players.find(player => player.id == state.characterSelect.view.playerId)",
                 "characterSelect.hostPlayer": "state.characterSelect.lobby.players.find(player => player.id == state.characterSelect.lobby.hostPlayerId)",
@@ -2239,6 +2243,25 @@ mod tests {
     }
 
     #[test]
+    fn state_json_projects_the_lobby_ready_blocked_reason_only_when_present() {
+        let open = proto::StateCharacterSelectLobby::default();
+        assert!(
+            character_select_lobby_json(&open)
+                .get("readyBlockedReason")
+                .is_none()
+        );
+
+        let blocked = proto::StateCharacterSelectLobby {
+            ready_blocked_reason: Some("ready is refused".to_string()),
+            ..open
+        };
+        assert_eq!(
+            character_select_lobby_json(&blocked)["readyBlockedReason"],
+            "ready is refused"
+        );
+    }
+
+    #[test]
     fn state_json_omits_unavailable_lobby_blitz_fields() {
         let player = proto::StateCharacterSelectPlayer::default();
         let lobby = proto::StateCharacterSelectLobby {
@@ -2292,6 +2315,7 @@ mod tests {
                     max_players: 4,
                     game_mode: None,
                     max_blitz_ascension: None,
+                    ready_blocked_reason: None,
                 }),
                 character_buttons: Vec::new(),
                 view: Some(proto::StateCharacterSelectView {

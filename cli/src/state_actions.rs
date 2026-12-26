@@ -268,7 +268,9 @@ fn surface_character_select(state: &Value, actions: &mut Vec<Value>) -> bool {
 
     // ready
     let show_ready = local_player.is_some() && local_ready != Some(true);
+    let ready_blocked = non_null(cs.pointer("/lobby/readyBlockedReason")).is_some();
     if show_ready
+        && !ready_blocked
         && selected_button.is_some()
         && selected_button
             .and_then(|b| b.get("isLocked"))

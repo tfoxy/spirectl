@@ -222,6 +222,10 @@ public sealed partial class BridgeRuntimeProtocolAdapter(BridgeRuntime runtime, 
         {
             response.Lobby.MaxBlitzAscension = maxBlitzAscension;
         }
+        if (snapshot.Lobby.ReadyBlockedReason is { } readyBlockedReason)
+        {
+            response.Lobby.ReadyBlockedReason = readyBlockedReason;
+        }
         response.Lobby.ModifierIds.Add(snapshot.Lobby.ModifierIds);
         response.Lobby.Players.Add(snapshot.Lobby.Players.Select(ToProtoStateCharacterSelectPlayer));
         if (snapshot.Lobby.SavedRun is { } savedRun)

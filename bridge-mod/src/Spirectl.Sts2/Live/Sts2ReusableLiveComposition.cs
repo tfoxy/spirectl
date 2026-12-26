@@ -40,6 +40,8 @@ internal static class Sts2ReusableLiveCompositionFactory
         hooks.Install(nameof(Sts2MonoModNativeDependencies), log => Sts2MonoModNativeDependencies.EnsureLoaded(log));
         hooks.Install(nameof(Sts2MultiplayerConnectionHooks), log => Sts2MultiplayerConnectionHooks.Install(log));
         hooks.Install(nameof(Sts2SyntheticLobbyNameHooks), log => Sts2SyntheticLobbyNameHooks.Install(log));
+        hooks.Install(nameof(Sts2SeatLifetimeHooks), log => Sts2SeatLifetimeHooks.Install(log));
+        hooks.Install(nameof(Sts2MixedLobbyStartHooks), log => Sts2MixedLobbyStartHooks.Install(log));
         hooks.Install(nameof(Sts2ChooseACardOverlayHooks), log => Sts2ChooseACardOverlayHooks.Install(log));
         hooks.Install(nameof(Sts2RewardsCaptureHooks), log => Sts2RewardsCaptureHooks.Install(log));
         hooks.Install(nameof(Sts2HandSelectionHooks), log => Sts2HandSelectionHooks.Install(log));

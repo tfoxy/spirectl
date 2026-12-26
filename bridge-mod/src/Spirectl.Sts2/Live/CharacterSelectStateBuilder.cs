@@ -94,7 +94,8 @@ internal static class CharacterSelectStateBuilder
             Players: players,
             MaxPlayers: ResolveMaxPlayers(lobby),
             GameMode: GameApiLobby.GameMode(lobby),
-            MaxBlitzAscension: players.Min(player => player.MaxBlitzAscensionUnlocked));
+            MaxBlitzAscension: players.Min(player => player.MaxBlitzAscensionUnlocked),
+            ReadyBlockedReason: Sts2ActionCatalog.LobbyReadyRefusal(players, localPlayerId));
     }
 
     /// <summary>

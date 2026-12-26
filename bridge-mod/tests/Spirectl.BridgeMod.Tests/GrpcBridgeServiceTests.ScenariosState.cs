@@ -314,10 +314,10 @@ public sealed partial class GrpcBridgeServiceTests
     }
 
     [Theory]
-    [InlineData(null, null)]
-    [InlineData("Blitz", 0)]
-    [InlineData("Standard", 4)]
-    public void StateSerializesCharacterSelectRuntimeContract(string? gameMode, int? blitzCap)
+    [InlineData(null, null, null)]
+    [InlineData("Blitz", 0, "ready is refused")]
+    [InlineData("Standard", 4, null)]
+    public void StateSerializesCharacterSelectRuntimeContract(string? gameMode, int? blitzCap, string? readyBlocked)
     {
         var runtime = RuntimeWithStateProvider(new StateSnapshot(
             StateSnapshot.CurrentSchemaVersion,
@@ -346,7 +346,8 @@ public sealed partial class GrpcBridgeServiceTests
                             MaxBlitzAscensionUnlocked: blitzCap),
                     ],
                     GameMode: gameMode,
-                    MaxBlitzAscension: blitzCap),
+                    MaxBlitzAscension: blitzCap,
+                    ReadyBlockedReason: readyBlocked),
                 CharacterButtons:
                 [
                     new StateCharacterButtonSnapshot("ironclad", "ironclad", IsLocked: false),
@@ -368,6 +369,8 @@ public sealed partial class GrpcBridgeServiceTests
         Assert.Equal(gameMode is not null, lobby.HasGameMode);
         Assert.Equal(blitzCap.HasValue, lobby.HasMaxBlitzAscension);
         Assert.Equal(blitzCap.HasValue, lobby.Players[0].HasMaxBlitzAscensionUnlocked);
+        Assert.Equal(readyBlocked is not null, lobby.HasReadyBlockedReason);
+        Assert.Equal(readyBlocked ?? string.Empty, lobby.ReadyBlockedReason);
         if (gameMode is not null)
         {
             Assert.Equal(gameMode, lobby.GameMode);

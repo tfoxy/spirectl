@@ -1443,7 +1443,9 @@ public static partial class Sts2ActionCatalog
     // nameOf (player id to display name) covers players the snapshot carries no name for.
     public static string? LobbyJoinRefusal(LobbyStateSnapshot lobby, Func<string, string?>? nameOf = null)
     {
-        var guests = LobbyRealGuests(lobby);
+        var guests = LobbyRealGuests(
+            [.. lobby.Players.Select(player => (player.Id, player.Name))],
+            lobby.LocalPlayerId);
         return guests.Count == 0
             ? null
             : $"join-lobby-player is refused while a real guest is in the lobby: {DescribeLobbyPlayers(guests, nameOf)}. "
@@ -1453,22 +1455,55 @@ public static partial class Sts2ActionCatalog
 
     // Why nobody in this lobby may ready, or null when readying is safe.
     public static string? LobbyReadyRefusal(LobbyStateSnapshot lobby, Func<string, string?>? nameOf = null)
+        => LobbyReadyRefusal([.. lobby.Players.Select(player => (player.Id, player.Name))], lobby.LocalPlayerId, nameOf);
+
+    // The same rule over the players the state snapshot reports.
+    public static string? LobbyReadyRefusal(
+        IReadOnlyList<StateCharacterSelectPlayerSnapshot> players,
+        string? localPlayerId)
+        => LobbyReadyRefusal([.. players.Select(player => (player.Id, player.DisplayName))], localPlayerId, nameOf: null);
+
+    // Why a start the game would allow has to be held back, or null. For the hook on the game's own start check:
+    // the lobby is read only while some synthetic seat is registered.
+    public static string? LobbyStartRefusal(
+        bool gameAllowsStart,
+        Func<(IEnumerable<ulong> PlayerNetIds, ulong LocalNetId)> readLobby)
     {
-        var guests = LobbyRealGuests(lobby);
-        return guests.Count == 0 || !lobby.Players.Any(player => IsLobbySeat(player.Id, Sts2HostLocalSeatRegistry.IsSyntheticHostLocalSeat))
+        if (!gameAllowsStart || !Sts2HostLocalSeatRegistry.DescribeSyntheticSeatDemand().Active)
+        {
+            return null;
+        }
+
+        var (playerNetIds, localNetId) = readLobby();
+        return LobbyReadyRefusal(
+            [.. playerNetIds.Select(netId => ($"p:{netId}", (string?)null))],
+            $"p:{localNetId}",
+            nameOf: null);
+    }
+
+    // The one mixed-lobby rule, over as much of a lobby as it needs.
+    private static string? LobbyReadyRefusal(
+        IReadOnlyList<(string Id, string? Name)> players,
+        string? localPlayerId,
+        Func<string, string?>? nameOf)
+    {
+        var guests = LobbyRealGuests(players, localPlayerId);
+        return guests.Count == 0 || !players.Any(player => IsLobbySeat(player.Id, Sts2HostLocalSeatRegistry.IsSyntheticHostLocalSeat))
             ? null
             : $"ready is refused while synthetic seats share the lobby with a real guest: {DescribeLobbyPlayers(guests, nameOf)}. "
                 + "The guest could never enter the first combat. Remove the synthetic seats with leave-lobby-player, "
                 + "or have the guest leave.";
     }
 
-    private static IReadOnlyList<LobbyPlayerSnapshot> LobbyRealGuests(LobbyStateSnapshot lobby)
+    private static IReadOnlyList<(string Id, string? Name)> LobbyRealGuests(
+        IReadOnlyList<(string Id, string? Name)> players,
+        string? localPlayerId)
     {
         var guestIds = LobbyRealGuestIds(
-            lobby.Players.Select(player => player.Id),
-            lobby.LocalPlayerId,
+            players.Select(player => player.Id),
+            localPlayerId,
             id => IsLobbySeat(id, Sts2HostLocalSeatRegistry.IsHostLocalSeat));
-        return lobby.Players.Where(player => guestIds.Contains(player.Id, StringComparer.Ordinal)).ToArray();
+        return [.. players.Where(player => guestIds.Contains(player.Id, StringComparer.Ordinal))];
     }
 
     // Player id to display name, for lobby snapshots that carry no names.
@@ -1490,7 +1525,7 @@ public static partial class Sts2ActionCatalog
         return playerId.StartsWith("p:", StringComparison.Ordinal) && ulong.TryParse(playerId.AsSpan(2), out netId);
     }
 
-    private static string DescribeLobbyPlayers(IEnumerable<LobbyPlayerSnapshot> players, Func<string, string?>? nameOf)
+    private static string DescribeLobbyPlayers(IEnumerable<(string Id, string? Name)> players, Func<string, string?>? nameOf)
     {
         return string.Join(
             ", ",

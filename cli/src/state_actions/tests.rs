@@ -517,3 +517,35 @@ fn blocking_modal_only_offers_its_buttons() {
     );
     assert_eq!(result["diagnostics"][0]["code"], "blocking_modal_present");
 }
+
+#[test]
+fn a_blocked_lobby_offers_no_ready() {
+    let open = json!({
+        "rootScene": "screens/character_select_screen",
+        "characterSelect": {
+            "lobby": {"players": [{"id": "p1", "isReady": false}]},
+            "characterButtons": [{"id": "b1", "characterId": "the-silent", "isLocked": false}],
+            "view": {"playerId": "p1", "selectedCharacterButtonId": "b1"}
+        }
+    });
+    let mut blocked = open.clone();
+    blocked["characterSelect"]["lobby"]["readyBlockedReason"] = json!("ready is refused");
+
+    let kinds = |state: &Value| {
+        resolve_state_actions_json(
+            state,
+            &PresentationModels::default(),
+            PerspectiveRequest::default(),
+        )["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|action| action["kind"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+
+    let mut expected = kinds(&open);
+    assert!(expected.iter().any(|kind| kind == "ready"));
+    expected.retain(|kind| kind != "ready");
+    assert_eq!(kinds(&blocked), expected);
+}

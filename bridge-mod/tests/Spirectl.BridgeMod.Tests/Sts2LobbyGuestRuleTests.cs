@@ -36,7 +36,17 @@ public sealed class Sts2LobbyGuestRuleTests
             var ready = Sts2ActionCatalog.LobbyReadyRefusal(lobby);
             var actions = Sts2ActionCatalog.LobbyActions(lobby);
             var choices = Sts2ActionCatalog.LobbyChoices(lobby, includeCharacterChoices: false);
+            var statePlayers = lobby.Players
+                .Select((player, slot) => new StateCharacterSelectPlayerSnapshot(
+                    player.Id,
+                    slot,
+                    CharacterId: null,
+                    IsReady: false,
+                    MaxMultiplayerAscensionUnlocked: 0,
+                    DisplayName: player.Name))
+                .ToArray();
 
+            Assert.Equal(ready, Sts2ActionCatalog.LobbyReadyRefusal(statePlayers, lobby.LocalPlayerId));
             Assert.Equal(joinRefused, join is not null);
             Assert.Equal(readyRefused, ready is not null);
             Assert.Equal(!readyRefused, actions.Any(action => action.Kind == SemanticActionKind.Ready));
@@ -48,6 +58,75 @@ public sealed class Sts2LobbyGuestRuleTests
                 Assert.Contains("leave-lobby-player", message);
                 Assert.Contains("have the guest leave", message, StringComparison.OrdinalIgnoreCase);
             }
+        }
+        finally
+        {
+            Sts2HostLocalSeatRegistry.UnregisterSyntheticSeat(SeatNetId);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false, false)] // host only
+    [InlineData(true, false, false)] // host + seat
+    [InlineData(false, true, false)] // host + guest
+    [InlineData(true, true, true)] // host + seat + guest
+    public void TheStartCheckIsHeldOnlyForASyntheticSeatBesideARealGuest(bool withSeat, bool withGuest, bool held)
+    {
+        var netIds = Lobby(withSeat, withGuest).Players.Select(player => ulong.Parse(player.Id[2..])).ToArray();
+
+        try
+        {
+            if (withSeat)
+            {
+                Sts2HostLocalSeatRegistry.RegisterSyntheticSeat(SeatNetId, "Seat");
+            }
+
+            var refusal = Sts2ActionCatalog.LobbyStartRefusal(gameAllowsStart: true, () => (netIds, HostNetId));
+
+            Assert.Equal(held, refusal is not null);
+            if (held)
+            {
+                Assert.Contains($": p:{GuestNetId}. ", refusal);
+            }
+        }
+        finally
+        {
+            Sts2HostLocalSeatRegistry.UnregisterSyntheticSeat(SeatNetId);
+        }
+    }
+
+    [Fact]
+    public void TheStartCheckLeavesTheLobbyUnreadWhenNothingCanBeHeld()
+    {
+        static (IEnumerable<ulong>, ulong) Read() => throw new InvalidOperationException("The lobby was read.");
+
+        // No synthetic seat registered.
+        Assert.Null(Sts2ActionCatalog.LobbyStartRefusal(gameAllowsStart: true, Read));
+
+        try
+        {
+            Sts2HostLocalSeatRegistry.RegisterSyntheticSeat(SeatNetId, "Seat");
+
+            // The game already says no.
+            Assert.Null(Sts2ActionCatalog.LobbyStartRefusal(gameAllowsStart: false, Read));
+        }
+        finally
+        {
+            Sts2HostLocalSeatRegistry.UnregisterSyntheticSeat(SeatNetId);
+        }
+    }
+
+    // A seat left registered for another lobby says nothing about this one.
+    [Fact]
+    public void TheStartCheckIgnoresASyntheticSeatThatIsNotInTheLobby()
+    {
+        try
+        {
+            Sts2HostLocalSeatRegistry.RegisterSyntheticSeat(SeatNetId, "Seat");
+
+            Assert.Null(Sts2ActionCatalog.LobbyStartRefusal(
+                gameAllowsStart: true,
+                () => ([HostNetId, GuestNetId], HostNetId)));
         }
         finally
         {
@@ -103,6 +182,49 @@ public sealed class Sts2LobbyGuestRuleTests
         finally
         {
             Sts2HostLocalSeatRegistry.UnregisterSyntheticSeat(SeatNetId);
+        }
+    }
+
+    [Fact]
+    public void AGuestReusingTheSeatIdOfAClosedLobbyIsAGuest()
+    {
+        var closedLobby = new object();
+
+        try
+        {
+            Sts2HostLocalSeatRegistry.BindSeatsToLobby(closedLobby);
+            Sts2HostLocalSeatRegistry.RegisterSyntheticSeat(GuestNetId, "Seat");
+            Sts2HostLocalSeatRegistry.OnLobbyCleanedUp(closedLobby, disconnectSession: true);
+            Sts2HostLocalSeatRegistry.RegisterSyntheticSeat(SeatNetId, "Seat");
+
+            var ready = Sts2ActionCatalog.LobbyReadyRefusal(Lobby(withSeat: true, withGuest: true));
+
+            Assert.Contains($"Guest (p:{GuestNetId})", ready);
+        }
+        finally
+        {
+            Sts2HostLocalSeatRegistry.UnregisterSyntheticSeat(GuestNetId);
+            Sts2HostLocalSeatRegistry.UnregisterSyntheticSeat(SeatNetId);
+        }
+    }
+
+    [Fact]
+    public async Task AGuestReusingTheSeatIdOfAFailedFixtureLoadIsAGuest()
+    {
+        try
+        {
+            Sts2HostLocalSeatRegistry.ReplaceHostLocalSeats([GuestNetId]);
+            await Sts2HostLocalSeatRegistry.DropUnboundSeatsAfterAsync(() => Task.FromResult("failed"));
+            // The next lobby adopts whatever is still unbound.
+            Sts2HostLocalSeatRegistry.BindSeatsToLobby(new object());
+
+            var join = Sts2ActionCatalog.LobbyJoinRefusal(Lobby(withSeat: false, withGuest: true));
+
+            Assert.Contains($"Guest (p:{GuestNetId})", join);
+        }
+        finally
+        {
+            Sts2HostLocalSeatRegistry.ReplaceHostLocalSeats([]);
         }
     }
 

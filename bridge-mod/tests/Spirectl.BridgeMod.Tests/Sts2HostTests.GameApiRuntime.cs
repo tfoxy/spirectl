@@ -272,6 +272,39 @@ public sealed partial class Sts2HostTests
     }
 
     [Fact]
+    public void LobbyStateSaysWhyAMixedLobbyCannotReady()
+    {
+        // The seat registry is process-wide, so these ids are ones no other test uses.
+        var host = new LobbyPlayer { id = 7200 };
+        var screen = new MegaCrit.Sts2.Core.Nodes.Screens.Blitz.NBlitzScreen
+        {
+            Lobby = new BlitzLobbyStub
+            {
+                LocalPlayer = host,
+                Players = [host, new LobbyPlayer { id = 7201 }, new LobbyPlayer { id = 7202 }],
+            },
+        };
+        StateCharacterSelectLobbySnapshot ReadLobby() => CharacterSelectStateBuilder.ResolveCharacterSelect(
+            screen, new PlayerPerspective(PlayerScope.Local, null, true))!.Lobby;
+
+        Assert.Null(ReadLobby().ReadyBlockedReason);
+        try
+        {
+            Sts2HostLocalSeatRegistry.RegisterSyntheticSeat(7201, "Seat");
+            var lobby = ReadLobby();
+
+            Assert.Equal(
+                Sts2ActionCatalog.LobbyReadyRefusal(lobby.Players, lobby.LocalPlayerId),
+                lobby.ReadyBlockedReason);
+            Assert.Contains(": p:7202. ", lobby.ReadyBlockedReason);
+        }
+        finally
+        {
+            Sts2HostLocalSeatRegistry.UnregisterSyntheticSeat(7201);
+        }
+    }
+
+    [Fact]
     public void GameApiLobbyEmptyRosterHasNoBlitzCap()
     {
         var screen = new MegaCrit.Sts2.Core.Nodes.Screens.Blitz.NBlitzScreen
@@ -474,6 +507,7 @@ public sealed partial class Sts2HostTests
     {
         public string GameMode { get; init; } = "Blitz";
         public LobbyPlayer[] Players { get; init; } = [];
+        public LobbyPlayer? LocalPlayer { get; init; }
         public int Ascension => 3;
         public int MaxAscension => 5;
         public int MaxPlayers => 4;

@@ -1158,6 +1158,7 @@ public sealed partial class Sts2ActionHandler
         };
         GameApiLobbyPlayer.CopyUnlockState(ref syntheticPlayer, localPlayer);
         lobbyContext.StartRunLobby.Players.Add(syntheticPlayer);
+        Sts2HostLocalSeatRegistry.BindSeatsToLobby(lobbyContext.StartRunLobby);
         Sts2HostLocalSeatRegistry.RegisterSyntheticSeat(netId, displayName);
         RefreshSyntheticStartRunLobbyPlayerUi(lobbyContext.ScreenObject, syntheticPlayer);
 

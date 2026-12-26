@@ -57,7 +57,9 @@ public sealed record StateCharacterSelectLobbySnapshot(
     // A stock default keeps existing construction sites valid.
     int MaxPlayers = StateCharacterSelectLobbyDefaults.MaxPlayers,
     string? GameMode = null,
-    int? MaxBlitzAscension = null);
+    int? MaxBlitzAscension = null,
+    // Why nobody in this start-run lobby may ready or start right now; null when nothing blocks it.
+    string? ReadyBlockedReason = null);
 
 public sealed record StateCharacterSelectPlayerSnapshot(
     string Id,

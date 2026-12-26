@@ -1563,13 +1563,22 @@ public sealed partial class Sts2FixtureLoader : IFixtureLoader
 
         CloseLeftoverInspectRelicOverlay();
         Sts2HostLocalSeatRegistry.ReplaceHostLocalSeats([1uL]);
-        runManager!.SetUpNewSingleplayer(runState!, shouldSave: false, dailyTime: null);
-        await PreloadManager.LoadRunAssets(runState!.Players.Select(playerModel => playerModel.Character));
-        await PreloadManager.LoadActAssets(runState.Act);
-        runManager.Launch();
-        NGame.Instance!.RootSceneContainer.SetCurrentScene(NRun.Create(runState));
-        await AwaitFixtureRenderFramesAsync(FixtureRenderWarmupFrames);
-        await runManager.GenerateMap();
+        try
+        {
+            runManager!.SetUpNewSingleplayer(runState!, shouldSave: false, dailyTime: null);
+            await PreloadManager.LoadRunAssets(runState!.Players.Select(playerModel => playerModel.Character));
+            await PreloadManager.LoadActAssets(runState.Act);
+            runManager.Launch();
+            NGame.Instance!.RootSceneContainer.SetCurrentScene(NRun.Create(runState));
+            await AwaitFixtureRenderFramesAsync(FixtureRenderWarmupFrames);
+            await runManager.GenerateMap();
+            Sts2HostLocalSeatRegistry.BindSeatsToRun();
+        }
+        finally
+        {
+            // A no-op once the seats are bound.
+            Sts2HostLocalSeatRegistry.DropUnboundSeats();
+        }
 
         return (new SinglePlayerFixtureContext(runManager, runState, player!), null);
     }
@@ -1586,13 +1595,22 @@ public sealed partial class Sts2FixtureLoader : IFixtureLoader
 
         CloseLeftoverInspectRelicOverlay();
         Sts2HostLocalSeatRegistry.ReplaceHostLocalSeats(players!.Where(player => player.IsHostLocalSeat).Select(player => player.NetId));
-        runManager!.SetUpNewSingleplayer(runState!, shouldSave: false, dailyTime: null);
-        await PreloadManager.LoadRunAssets(runState!.Players.Select(playerModel => playerModel.Character));
-        await PreloadManager.LoadActAssets(runState.Act);
-        runManager.Launch();
-        NGame.Instance!.RootSceneContainer.SetCurrentScene(NRun.Create(runState));
-        await AwaitFixtureRenderFramesAsync(FixtureRenderWarmupFrames);
-        await runManager.GenerateMap();
+        try
+        {
+            runManager!.SetUpNewSingleplayer(runState!, shouldSave: false, dailyTime: null);
+            await PreloadManager.LoadRunAssets(runState!.Players.Select(playerModel => playerModel.Character));
+            await PreloadManager.LoadActAssets(runState.Act);
+            runManager.Launch();
+            NGame.Instance!.RootSceneContainer.SetCurrentScene(NRun.Create(runState));
+            await AwaitFixtureRenderFramesAsync(FixtureRenderWarmupFrames);
+            await runManager.GenerateMap();
+            Sts2HostLocalSeatRegistry.BindSeatsToRun();
+        }
+        finally
+        {
+            // A no-op once the seats are bound.
+            Sts2HostLocalSeatRegistry.DropUnboundSeats();
+        }
 
         return (new HostLocalFixtureContext(runManager, runState, players!), null);
     }

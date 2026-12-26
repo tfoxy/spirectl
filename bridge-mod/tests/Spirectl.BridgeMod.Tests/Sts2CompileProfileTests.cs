@@ -131,6 +131,8 @@ public sealed class Sts2CompileProfileTests
         "Live/Sts2RewardCaptureRegistry.cs",
         "Live/Sts2RewardScreenInspector.cs",
         "Live/Sts2RewardsCaptureHooks.cs",
+        "Live/Sts2MixedLobbyStartHooks.cs",
+        "Live/Sts2SeatLifetimeHooks.cs",
         // The state-side action catalog's moved half (the retained half keeps what a live arm still reads).
         "Common/Sts2ActionCatalog.Full.cs",
         // Left with no caller once those bodies are gone.
@@ -202,6 +204,8 @@ public sealed class Sts2CompileProfileTests
         "Sts2DamageEventHooks",
         "Sts2CardUpgradeEventHooks",
         "Sts2RewardsCaptureHooks",
+        "Sts2SeatLifetimeHooks",
+        "Sts2MixedLobbyStartHooks",
     ];
 
     [Theory]

@@ -178,6 +178,9 @@ message StateCharacterSelectLobby {
   optional string game_mode = 13;
   // v113+ start-run roster's minimum Blitz cap; absent for an empty roster.
   optional int32 max_blitz_ascension = 14;
+  // Why nobody in this start-run lobby may ready or start right now, naming the players concerned. Absent when
+  // nothing blocks it.
+  optional string ready_blocked_reason = 15;
 }
 
 message StateCharacterSelectPlayer {

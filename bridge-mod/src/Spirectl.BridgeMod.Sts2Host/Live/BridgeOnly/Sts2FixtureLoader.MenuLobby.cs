@@ -24,6 +24,7 @@ using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Multiplayer;
+using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
@@ -67,6 +68,16 @@ public sealed partial class Sts2FixtureLoader
                 return invalid!;
             }
 
+            // The recipe has registered its host-local seats.
+            return await Sts2HostLocalSeatRegistry.DropUnboundSeatsAfterAsync(
+                () => LoadResolvedLobbyAsync(request, fixture, recipe));
+        }
+
+        private async Task<FixtureLoadResult> LoadResolvedLobbyAsync(
+            FixtureLoadRequestSnapshot request,
+            FixtureDocument fixture,
+            LobbyFixtureRecipe recipe)
+        {
             var runManager = RunManager.Instance;
             if (runManager is null)
             {
@@ -114,6 +125,7 @@ public sealed partial class Sts2FixtureLoader
             NMainMenuSubmenuStack submenuStack)
         {
             const int maxAttempts = 2;
+            StartRunLobby? loadedLobby = null;
 
             for (var attempt = 0; attempt < maxAttempts; attempt += 1)
             {
@@ -192,6 +204,7 @@ public sealed partial class Sts2FixtureLoader
                     }
 
                     _retainLobbyHost(netService);
+                    loadedLobby = screen.Lobby;
                     break;
                 }
                 catch (Exception ex) when (ShouldRetryStaleLobbyMaterialization(ex, attempt, maxAttempts))
@@ -222,6 +235,7 @@ public sealed partial class Sts2FixtureLoader
                     $"The live start-run lobby fixture path resolved '{locatedScreen.ScreenType}' after materialization instead of {Sts2SupportedScreenIds.StartRunLobbyScreenId}.");
             }
 
+            BindFixtureSeats(request, loadedLobby);
             _logStream.Write(
                 BridgeLogLevel.Info,
                 "bridge.fixture",
@@ -250,6 +264,20 @@ public sealed partial class Sts2FixtureLoader
                     Code: "fixture.lobby.start-run",
                     Message: "The live loader realized the authored start-run lobby recipe."),
                 ]);
+        }
+
+        private void BindFixtureSeats(FixtureLoadRequestSnapshot request, object? lobby)
+        {
+            if (lobby is null)
+            {
+                _logStream.Write(
+                    BridgeLogLevel.Warn,
+                    "bridge.fixture",
+                    $"Load fixture '{request.FixtureName}' found no lobby on its screen; its host-local seats are dropped.");
+                return;
+            }
+
+            Sts2HostLocalSeatRegistry.BindSeatsToLobby(lobby);
         }
 
         private const ushort StartRunHostPortBase = 33771;
@@ -298,6 +326,7 @@ public sealed partial class Sts2FixtureLoader
             // can be disposed out from under us before the load-run screen is pushed, so recover
             // by rebuilding the main menu and retrying once.
             const int maxAttempts = 2;
+            LoadRunLobby? loadedLobby = null;
 
             for (var attempt = 0; attempt < maxAttempts; attempt += 1)
             {
@@ -382,6 +411,8 @@ public sealed partial class Sts2FixtureLoader
 
                     FocusLocalCharacterButton(screen, recipe.LocalPlayer.Character.Id.Entry);
                     _retainLobbyHost(netService);
+                    loadedLobby = Sts2LiveIntrospection.GetMemberValue(screen, "_runLobby") as LoadRunLobby
+                        ?? Sts2LiveIntrospection.GetMemberValue(screen, "RunLobby") as LoadRunLobby;
                     break;
                 }
                 catch (Exception ex) when (ShouldRetryStaleLobbyMaterialization(ex, attempt, maxAttempts))
@@ -415,6 +446,8 @@ public sealed partial class Sts2FixtureLoader
                     $"The live load-run lobby fixture path resolved '{locatedScreen.ScreenType}' after materialization instead of {Sts2SupportedScreenIds.LoadRunLobbyScreenId}.");
             }
 
+            // Only now: tearing down the run generated for the save must not take the seats with it.
+            BindFixtureSeats(request, loadedLobby);
             _logStream.Write(
                 BridgeLogLevel.Info,
                 "bridge.fixture",

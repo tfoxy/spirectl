@@ -89,6 +89,7 @@ pub(super) fn mock_character_select(
             max_players: 4,
             game_mode: None,
             max_blitz_ascension: None,
+            ready_blocked_reason: None,
         }),
         character_buttons,
         view: Some(proto::StateCharacterSelectView {
