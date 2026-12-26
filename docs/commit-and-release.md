@@ -123,7 +123,10 @@ changes, and `git blame` should land on a commit whose body explains the whole c
 
 `release.yml` then publishes npm, NuGet and the GitHub Release, whose body is
 `scripts/changelog-section.sh` output — the release fails if that version has no section. Pushing is
-always explicit; no agent pushes a branch or a tag on its own.
+always explicit: no agent pushes `main`, a release branch or a tag on its own. The one exception is a
+throwaway branch under `refs/heads/tmp/`, for checks that need hosted CI. Push it with
+`git push --no-follow-tags origin <src>:refs/heads/tmp/<name>`, because `push.followTags` would
+otherwise publish tags with it, and delete it when the checks are done.
 
 ## Reading the history
 
