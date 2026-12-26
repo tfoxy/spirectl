@@ -20,16 +20,16 @@ public sealed class Sts2ReparentEmitTests
     {
         var bools = new[] { false, true };
         foreach (var enabled in bools)
-        foreach (var parentChanged in bools)
-        foreach (var suppressed in bools)
-        foreach (var justAdded in bools)
-        {
-            var actual = Sts2ReparentEmit.OmitTransformOnReparent(enabled, parentChanged, suppressed, justAdded);
-            var expected = Expected(enabled, parentChanged, suppressed, justAdded);
-            Assert.True(
-                actual == expected,
-                $"enabled={enabled} parentChanged={parentChanged} suppressed={suppressed} justAdded={justAdded}: expected {expected}, got {actual}");
-        }
+            foreach (var parentChanged in bools)
+                foreach (var suppressed in bools)
+                    foreach (var justAdded in bools)
+                    {
+                        var actual = Sts2ReparentEmit.OmitTransformOnReparent(enabled, parentChanged, suppressed, justAdded);
+                        var expected = Expected(enabled, parentChanged, suppressed, justAdded);
+                        Assert.True(
+                            actual == expected,
+                            $"enabled={enabled} parentChanged={parentChanged} suppressed={suppressed} justAdded={justAdded}: expected {expected}, got {actual}");
+                    }
     }
 
     [Fact]
@@ -71,11 +71,11 @@ public sealed class Sts2ReparentEmitTests
         // SPIRECTL_SCENE_WATCH_REPARENT_HOLD_TWEENED=0 → the ship-the-transform behaviour for every combo.
         var bools = new[] { false, true };
         foreach (var parentChanged in bools)
-        foreach (var suppressed in bools)
-        foreach (var justAdded in bools)
-        {
-            Assert.False(Sts2ReparentEmit.OmitTransformOnReparent(enabled: false, parentChanged, suppressed, justAdded));
-        }
+            foreach (var suppressed in bools)
+                foreach (var justAdded in bools)
+                {
+                    Assert.False(Sts2ReparentEmit.OmitTransformOnReparent(enabled: false, parentChanged, suppressed, justAdded));
+                }
     }
 
     [Fact]

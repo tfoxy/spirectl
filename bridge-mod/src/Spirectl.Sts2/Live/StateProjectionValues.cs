@@ -254,4 +254,5 @@ internal static class StateProjectionValues
         => NormalizeNullable(value)?.Replace('_', '-').ToLowerInvariant();
 
     internal static string? CurrentLanguage()
-        => NormalizeNullable(LocManager.Instance?.Language);}
+        => NormalizeNullable(LocManager.Instance?.Language);
+}

@@ -475,7 +475,8 @@ public sealed partial class Sts2AssetExtractProvider
                 renderMode: still.RenderMode,
                 notes: still.Notes,
                 clipPlacement: still.ClipPlacement)
-            with { Notices = still.Notices };
+            with
+        { Notices = still.Notices };
     }
 
     // The COMPOSED event-background clip lane. Mounts the SCENE ROOT in situ (no DetachSpineForRender /

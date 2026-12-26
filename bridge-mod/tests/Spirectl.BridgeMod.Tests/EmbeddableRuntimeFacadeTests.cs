@@ -2392,53 +2392,53 @@ public sealed class EmbeddableRuntimeFacadeTests
             switch (request.Topic)
             {
                 case "colors":
-                {
-                    var all = new List<GameColorSnapshot>
+                    {
+                        var all = new List<GameColorSnapshot>
                     {
                         new("aqua", "2aebbe", 0.164f, 0.921f, 0.745f, 1f),
                         new("screenBackdrop", "000000cc", 0f, 0f, 0f, 0.8f),
                     };
-                    IReadOnlyList<string> missing = [];
-                    IReadOnlyList<GameColorSnapshot> selected = all;
-                    if (request.Keys.Count > 0)
-                    {
-                        var miss = new List<string>();
-                        var chosen = new List<GameColorSnapshot>();
-                        foreach (var key in request.Keys)
+                        IReadOnlyList<string> missing = [];
+                        IReadOnlyList<GameColorSnapshot> selected = all;
+                        if (request.Keys.Count > 0)
                         {
-                            GameColorSnapshot? found = null;
-                            foreach (var color in all)
+                            var miss = new List<string>();
+                            var chosen = new List<GameColorSnapshot>();
+                            foreach (var key in request.Keys)
                             {
-                                if (string.Equals(color.Name, key, StringComparison.OrdinalIgnoreCase))
+                                GameColorSnapshot? found = null;
+                                foreach (var color in all)
                                 {
-                                    found = color;
-                                    break;
+                                    if (string.Equals(color.Name, key, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        found = color;
+                                        break;
+                                    }
+                                }
+
+                                if (found is not null)
+                                {
+                                    chosen.Add(found);
+                                }
+                                else
+                                {
+                                    miss.Add(key);
                                 }
                             }
 
-                            if (found is not null)
-                            {
-                                chosen.Add(found);
-                            }
-                            else
-                            {
-                                miss.Add(key);
-                            }
+                            selected = chosen;
+                            missing = miss;
                         }
 
-                        selected = chosen;
-                        missing = miss;
+                        return ReferenceOperationResult.Success(
+                            DataSourceKind.Live,
+                            provisional: false,
+                            topic: "colors",
+                            status: missing.Count > 0 ? ReferenceStatus.Partial : ReferenceStatus.Ok,
+                            payload: new GameColorsSnapshot(selected),
+                            missingKeys: missing,
+                            notices: []);
                     }
-
-                    return ReferenceOperationResult.Success(
-                        DataSourceKind.Live,
-                        provisional: false,
-                        topic: "colors",
-                        status: missing.Count > 0 ? ReferenceStatus.Partial : ReferenceStatus.Ok,
-                        payload: new GameColorsSnapshot(selected),
-                        missingKeys: missing,
-                        notices: []);
-                }
 
                 case "version":
                     return ReferenceOperationResult.Success(
@@ -2457,61 +2457,61 @@ public sealed class EmbeddableRuntimeFacadeTests
                         notices: []);
 
                 case "randomCharacter":
-                {
-                    var character = new CharacterGameModelSnapshot(
-                        Id: RandomCharacterFacts.Id,
-                        Title: null,
-                        NameColor: null,
-                        StartingHp: 0,
-                        StartingGold: 0,
-                        MaxEnergy: 0,
-                        EnergyLabelOutlineColor: null,
-                        BaseOrbSlotCount: 0,
-                        ShouldAlwaysShowStarCounter: false,
-                        StartingRelics: [],
-                        CharacterSelectTitle: null,
-                        CharacterSelectDesc: null,
-                        UnlockText: null,
-                        DialogueColor: null,
-                        SpeechBubbleColor: null,
-                        MapDrawingColor: null,
-                        VisualsAssetKey: null,
-                        IconAssetKey: null,
-                        IconOutlineAssetKey: null,
-                        EnergyCounterAssetKey: null,
-                        MerchantAnimAssetKey: null,
-                        RestSiteAnimAssetKey: null,
-                        CharacterSelectBgAssetKey: null,
-                        CharacterSelectBgSpineStillAssetKey: null,
-                        CharacterSelectIconAssetKey: RandomCharacterFacts.PortraitAssetKey,
-                        CharacterSelectLockedIconAssetKey: RandomCharacterFacts.LockedIconAssetKey,
-                        MapMarkerAssetKey: null,
-                        IconPath: null,
-                        IconOutlinePath: null,
-                        EnergyCounterPath: null,
-                        MerchantAnimPath: null,
-                        RestSiteAnimPath: null,
-                        CharacterSelectBgPath: RandomCharacterFacts.SelectBackgroundAssetKey,
-                        CharacterSelectIconPath: null,
-                        CharacterSelectLockedIconPath: null,
-                        MapMarkerPath: null)
                     {
-                        LocalizationRefs = new Dictionary<string, ModelLocalizationRefSnapshot>(StringComparer.Ordinal)
+                        var character = new CharacterGameModelSnapshot(
+                            Id: RandomCharacterFacts.Id,
+                            Title: null,
+                            NameColor: null,
+                            StartingHp: 0,
+                            StartingGold: 0,
+                            MaxEnergy: 0,
+                            EnergyLabelOutlineColor: null,
+                            BaseOrbSlotCount: 0,
+                            ShouldAlwaysShowStarCounter: false,
+                            StartingRelics: [],
+                            CharacterSelectTitle: null,
+                            CharacterSelectDesc: null,
+                            UnlockText: null,
+                            DialogueColor: null,
+                            SpeechBubbleColor: null,
+                            MapDrawingColor: null,
+                            VisualsAssetKey: null,
+                            IconAssetKey: null,
+                            IconOutlineAssetKey: null,
+                            EnergyCounterAssetKey: null,
+                            MerchantAnimAssetKey: null,
+                            RestSiteAnimAssetKey: null,
+                            CharacterSelectBgAssetKey: null,
+                            CharacterSelectBgSpineStillAssetKey: null,
+                            CharacterSelectIconAssetKey: RandomCharacterFacts.PortraitAssetKey,
+                            CharacterSelectLockedIconAssetKey: RandomCharacterFacts.LockedIconAssetKey,
+                            MapMarkerAssetKey: null,
+                            IconPath: null,
+                            IconOutlinePath: null,
+                            EnergyCounterPath: null,
+                            MerchantAnimPath: null,
+                            RestSiteAnimPath: null,
+                            CharacterSelectBgPath: RandomCharacterFacts.SelectBackgroundAssetKey,
+                            CharacterSelectIconPath: null,
+                            CharacterSelectLockedIconPath: null,
+                            MapMarkerPath: null)
                         {
-                            ["title"] = new(RandomCharacterFacts.LocTable, RandomCharacterFacts.NameKey),
-                            ["characterSelectTitle"] = new(RandomCharacterFacts.LocTable, RandomCharacterFacts.NameKey),
-                            ["characterSelectDesc"] = new(RandomCharacterFacts.LocTable, RandomCharacterFacts.DescriptionKey),
-                        },
-                    };
-                    return ReferenceOperationResult.Success(
-                        DataSourceKind.Live,
-                        provisional: false,
-                        topic: "randomCharacter",
-                        status: ReferenceStatus.Ok,
-                        payload: new RandomCharacterSnapshot(character),
-                        missingKeys: [],
-                        notices: []);
-                }
+                            LocalizationRefs = new Dictionary<string, ModelLocalizationRefSnapshot>(StringComparer.Ordinal)
+                            {
+                                ["title"] = new(RandomCharacterFacts.LocTable, RandomCharacterFacts.NameKey),
+                                ["characterSelectTitle"] = new(RandomCharacterFacts.LocTable, RandomCharacterFacts.NameKey),
+                                ["characterSelectDesc"] = new(RandomCharacterFacts.LocTable, RandomCharacterFacts.DescriptionKey),
+                            },
+                        };
+                        return ReferenceOperationResult.Success(
+                            DataSourceKind.Live,
+                            provisional: false,
+                            topic: "randomCharacter",
+                            status: ReferenceStatus.Ok,
+                            payload: new RandomCharacterSnapshot(character),
+                            missingKeys: [],
+                            notices: []);
+                    }
 
                 default:
                     return ReferenceOperationResult.Failure(

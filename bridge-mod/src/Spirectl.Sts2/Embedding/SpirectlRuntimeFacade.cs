@@ -82,7 +82,7 @@ public sealed class SpirectlRuntimeFacade : ISpirectlRuntime, IInjectedInputCont
         };
 
         return new EmbeddableRuntimeCapabilities(
-            #if SPIRECTL_PROFILE_EMBEDDED
+#if SPIRECTL_PROFILE_EMBEDDED
             "",
 #else
             StateSnapshot.CurrentSchemaVersion,

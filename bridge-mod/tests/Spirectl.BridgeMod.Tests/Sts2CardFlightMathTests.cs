@@ -171,32 +171,32 @@ public sealed class Sts2CardFlightMathTests
     public void SuppressWindow_CoversTheRealLifetimeAcrossTheWholeRngBox()
     {
         foreach (var duration in new[] { 1.0, 1.25, 1.5, 1.75 })
-        foreach (var speed0 in new[] { 1.1, 1.175, 1.25 })
-        foreach (var accel in new[] { 2.0, 2.25, 2.5 })
-        {
-            const double dt = 1 / 60.0;
-            var time = 0.0;
-            var speed = speed0;
-            var elapsed = 0.0;
-            while (time / duration <= 1.0)
-            {
-                (time, speed) = Sts2CardFlightMath.StepAccelerating(time, speed, accel, dt);
-                elapsed += dt;
-            }
+            foreach (var speed0 in new[] { 1.1, 1.175, 1.25 })
+                foreach (var accel in new[] { 2.0, 2.25, 2.5 })
+                {
+                    const double dt = 1 / 60.0;
+                    var time = 0.0;
+                    var speed = speed0;
+                    var elapsed = 0.0;
+                    while (time / duration <= 1.0)
+                    {
+                        (time, speed) = Sts2CardFlightMath.StepAccelerating(time, speed, accel, dt);
+                        elapsed += dt;
+                    }
 
-            time = 0.0;
-            while (time / duration <= 1.0)
-            {
-                time = Sts2CardFlightMath.StepConstant(time, speed, dt);
-                elapsed += dt;
-            }
+                    time = 0.0;
+                    while (time / duration <= 1.0)
+                    {
+                        time = Sts2CardFlightMath.StepConstant(time, speed, dt);
+                        elapsed += dt;
+                    }
 
-            var lifetimeMs = (elapsed + Sts2CardFlightMath.FadeOutSeconds) * 1000.0;
-            var windowMs = Sts2CardFlightMath.SuppressWindowMs(duration);
-            Assert.True(
-                windowMs >= lifetimeMs,
-                $"duration={duration} speed0={speed0} accel={accel}: window {windowMs}ms < lifetime {lifetimeMs:F1}ms");
-        }
+                    var lifetimeMs = (elapsed + Sts2CardFlightMath.FadeOutSeconds) * 1000.0;
+                    var windowMs = Sts2CardFlightMath.SuppressWindowMs(duration);
+                    Assert.True(
+                        windowMs >= lifetimeMs,
+                        $"duration={duration} speed0={speed0} accel={accel}: window {windowMs}ms < lifetime {lifetimeMs:F1}ms");
+                }
     }
 
     [Fact]

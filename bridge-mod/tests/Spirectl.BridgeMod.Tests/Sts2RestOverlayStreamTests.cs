@@ -54,14 +54,14 @@ public sealed class Sts2RestOverlayStreamTests
     {
         var bools = new[] { false, true };
         foreach (var enabled in bools)
-        foreach (var inside in bools)
-        foreach (var localVisible in bools)
-        {
-            var actual = Sts2RestOverlayStream.ExemptFromVisiblePrune(enabled, inside, localVisible);
-            var expected = ExpectedExempt(enabled, inside, localVisible);
-            Assert.True(actual == expected,
-                $"enabled={enabled} inside={inside} localVisible={localVisible}: expected {expected}, got {actual}");
-        }
+            foreach (var inside in bools)
+                foreach (var localVisible in bools)
+                {
+                    var actual = Sts2RestOverlayStream.ExemptFromVisiblePrune(enabled, inside, localVisible);
+                    var expected = ExpectedExempt(enabled, inside, localVisible);
+                    Assert.True(actual == expected,
+                        $"enabled={enabled} inside={inside} localVisible={localVisible}: expected {expected}, got {actual}");
+                }
     }
 
     [Fact]
@@ -94,10 +94,10 @@ public sealed class Sts2RestOverlayStreamTests
         // SPIRECTL_SCENE_WATCH_REST_OVERLAY_STREAM=0 ⇒ pre-fix prune for every combo.
         var bools = new[] { false, true };
         foreach (var inside in bools)
-        foreach (var localVisible in bools)
-        {
-            Assert.False(Sts2RestOverlayStream.ExemptFromVisiblePrune(enabled: false, inside, localVisible));
-        }
+            foreach (var localVisible in bools)
+            {
+                Assert.False(Sts2RestOverlayStream.ExemptFromVisiblePrune(enabled: false, inside, localVisible));
+            }
     }
 
     // ---- EmitVisible (part 2: flip false→true only inside the ACTIVE overlay) ----------------------------------
@@ -110,15 +110,15 @@ public sealed class Sts2RestOverlayStreamTests
     {
         var bools = new[] { false, true };
         foreach (var enabled in bools)
-        foreach (var inside in bools)
-        foreach (var active in bools)
-        foreach (var localVisible in bools)
-        {
-            var actual = Sts2RestOverlayStream.EmitVisible(enabled, inside, active, localVisible);
-            var expected = ExpectedEmit(enabled, inside, active, localVisible);
-            Assert.True(actual == expected,
-                $"enabled={enabled} inside={inside} active={active} localVisible={localVisible}: expected {expected}, got {actual}");
-        }
+            foreach (var inside in bools)
+                foreach (var active in bools)
+                    foreach (var localVisible in bools)
+                    {
+                        var actual = Sts2RestOverlayStream.EmitVisible(enabled, inside, active, localVisible);
+                        var expected = ExpectedEmit(enabled, inside, active, localVisible);
+                        Assert.True(actual == expected,
+                            $"enabled={enabled} inside={inside} active={active} localVisible={localVisible}: expected {expected}, got {actual}");
+                    }
     }
 
     [Fact]
@@ -134,10 +134,10 @@ public sealed class Sts2RestOverlayStreamTests
     {
         // A genuinely-visible node is never flipped off, in or out of the overlay, active or not.
         foreach (var inside in new[] { false, true })
-        foreach (var active in new[] { false, true })
-        {
-            Assert.True(Sts2RestOverlayStream.EmitVisible(enabled: true, insideRestOverlay: inside, restSiteActive: active, localVisible: true));
-        }
+            foreach (var active in new[] { false, true })
+            {
+                Assert.True(Sts2RestOverlayStream.EmitVisible(enabled: true, insideRestOverlay: inside, restSiteActive: active, localVisible: true));
+            }
     }
 
     [Fact]
@@ -164,11 +164,11 @@ public sealed class Sts2RestOverlayStreamTests
         // SPIRECTL_SCENE_WATCH_REST_OVERLAY_STREAM=0 ⇒ the live value passes through for every combo (pre-fix).
         var bools = new[] { false, true };
         foreach (var inside in bools)
-        foreach (var active in bools)
-        foreach (var localVisible in bools)
-        {
-            Assert.Equal(localVisible, Sts2RestOverlayStream.EmitVisible(enabled: false, inside, active, localVisible));
-        }
+            foreach (var active in bools)
+                foreach (var localVisible in bools)
+                {
+                    Assert.Equal(localVisible, Sts2RestOverlayStream.EmitVisible(enabled: false, inside, active, localVisible));
+                }
     }
 
     // ---- Controller-prompt denylist (the "press Y" glyph at the rest site's Continue button) --------------------
@@ -263,13 +263,13 @@ public sealed class Sts2RestOverlayStreamTests
     {
         var bools = new[] { false, true };
         foreach (var enabled in bools)
-        foreach (var inside in bools)
-        foreach (var active in bools)
-        foreach (var localVisible in bools)
-        {
-            Assert.Equal(
-                ExpectedEmit(enabled, inside, active, localVisible),
-                Sts2RestOverlayStream.EmitVisible(enabled, inside, active, localVisible));
-        }
+            foreach (var inside in bools)
+                foreach (var active in bools)
+                    foreach (var localVisible in bools)
+                    {
+                        Assert.Equal(
+                            ExpectedEmit(enabled, inside, active, localVisible),
+                            Sts2RestOverlayStream.EmitVisible(enabled, inside, active, localVisible));
+                    }
     }
 }

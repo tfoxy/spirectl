@@ -354,76 +354,76 @@ internal static class Sts2ShaderMaterialInspector
                     return TryDescribeGenericVectorArray(name, items, out parameter);
                 }
             case Variant.Type.PackedVector2Array:
-            {
-                var items = value.AsVector2Array();
-                return TryDescribeVectorArray(name, "vector2Array", items.Length, 2, i => Components(items[i]), out parameter);
-            }
-            case Variant.Type.PackedVector3Array:
-            {
-                var items = value.AsVector3Array();
-                return TryDescribeVectorArray(name, "vector3Array", items.Length, 3, i => Components(items[i]), out parameter);
-            }
-            case Variant.Type.PackedVector4Array:
-            {
-                var items = value.AsVector4Array();
-                return TryDescribeVectorArray(name, "vector4Array", items.Length, 4, i => Components(items[i]), out parameter);
-            }
-            case Variant.Type.PackedColorArray:
-            {
-                var items = value.AsColorArray();
-                return TryDescribeVectorArray(name, "vector4Array", items.Length, 4,
-                    i => (items[i].R, items[i].G, items[i].B, items[i].A), out parameter);
-            }
-            case Variant.Type.PackedFloat32Array:
-            {
-                var items = value.AsFloat32Array();
-                var flat = new double[items.Length];
-                for (var i = 0; i < items.Length; i++)
                 {
-                    if (!float.IsFinite(items[i]))
+                    var items = value.AsVector2Array();
+                    return TryDescribeVectorArray(name, "vector2Array", items.Length, 2, i => Components(items[i]), out parameter);
+                }
+            case Variant.Type.PackedVector3Array:
+                {
+                    var items = value.AsVector3Array();
+                    return TryDescribeVectorArray(name, "vector3Array", items.Length, 3, i => Components(items[i]), out parameter);
+                }
+            case Variant.Type.PackedVector4Array:
+                {
+                    var items = value.AsVector4Array();
+                    return TryDescribeVectorArray(name, "vector4Array", items.Length, 4, i => Components(items[i]), out parameter);
+                }
+            case Variant.Type.PackedColorArray:
+                {
+                    var items = value.AsColorArray();
+                    return TryDescribeVectorArray(name, "vector4Array", items.Length, 4,
+                        i => (items[i].R, items[i].G, items[i].B, items[i].A), out parameter);
+                }
+            case Variant.Type.PackedFloat32Array:
+                {
+                    var items = value.AsFloat32Array();
+                    var flat = new double[items.Length];
+                    for (var i = 0; i < items.Length; i++)
+                    {
+                        if (!float.IsFinite(items[i]))
+                        {
+                            return false;
+                        }
+                        flat[i] = items[i];
+                    }
+
+                    parameter = new(name, "floatArray", NumberArrayValue: flat);
+                    return true;
+                }
+            case Variant.Type.PackedFloat64Array:
+                {
+                    var items = value.AsFloat64Array();
+                    if (!Array.TrueForAll(items, double.IsFinite))
                     {
                         return false;
                     }
-                    flat[i] = items[i];
+                    parameter = new(name, "floatArray", NumberArrayValue: items);
+                    return true;
                 }
-
-                parameter = new(name, "floatArray", NumberArrayValue: flat);
-                return true;
-            }
-            case Variant.Type.PackedFloat64Array:
-            {
-                var items = value.AsFloat64Array();
-                if (!Array.TrueForAll(items, double.IsFinite))
-                {
-                    return false;
-                }
-                parameter = new(name, "floatArray", NumberArrayValue: items);
-                return true;
-            }
             case Variant.Type.PackedInt32Array:
-            {
-                var items = value.AsInt32Array();
-                var flat = new double[items.Length];
-                for (var i = 0; i < items.Length; i++)
                 {
-                    flat[i] = items[i];
-                }
+                    var items = value.AsInt32Array();
+                    var flat = new double[items.Length];
+                    for (var i = 0; i < items.Length; i++)
+                    {
+                        flat[i] = items[i];
+                    }
 
-                parameter = new(name, "intArray", NumberArrayValue: flat);
-                return true;
-            }
+                    parameter = new(name, "intArray", NumberArrayValue: flat);
+                    return true;
+                }
             case Variant.Type.PackedInt64Array:
-            {
-                var items = value.AsInt64Array();
-                var flat = new double[items.Length];
-                for (var i = 0; i < items.Length; i++)
                 {
-                    flat[i] = items[i];
-                }
+                    var items = value.AsInt64Array();
+                    var flat = new double[items.Length];
+                    for (var i = 0; i < items.Length; i++)
+                    {
+                        flat[i] = items[i];
+                    }
 
-                parameter = new(name, "intArray", NumberArrayValue: flat);
-                return true;
-            }
+                    parameter = new(name, "intArray", NumberArrayValue: flat);
+                    return true;
+                }
             default:
                 return false;
         }

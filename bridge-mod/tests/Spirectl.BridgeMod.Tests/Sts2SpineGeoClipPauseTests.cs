@@ -587,7 +587,11 @@ public sealed class Sts2SpineGeoClipPauseTests : IDisposable
     {
         var counts = new Dictionary<ulong, int>
         {
-            [10] = 4, [11] = 90, [12] = 40, [13] = 90, [14] = 0,
+            [10] = 4,
+            [11] = 90,
+            [12] = 40,
+            [13] = 90,
+            [14] = 0,
         };
 
         // 11 and 13 tie on size and are ordered by RID, so two runs of the same bake read the same meshes and a

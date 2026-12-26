@@ -930,20 +930,20 @@ internal static partial class Sts2TweenRecorderHooks
                 case Variant.Type.NodePath:
                     return JsonValue.Create(value.AsString());
                 case Variant.Type.Vector2:
-                {
-                    var v = value.AsVector2();
-                    return new JsonArray(v.X, v.Y);
-                }
+                    {
+                        var v = value.AsVector2();
+                        return new JsonArray(v.X, v.Y);
+                    }
                 case Variant.Type.Vector3:
-                {
-                    var v = value.AsVector3();
-                    return new JsonArray(v.X, v.Y, v.Z);
-                }
+                    {
+                        var v = value.AsVector3();
+                        return new JsonArray(v.X, v.Y, v.Z);
+                    }
                 case Variant.Type.Color:
-                {
-                    var c = value.AsColor();
-                    return new JsonArray(c.R, c.G, c.B, c.A);
-                }
+                    {
+                        var c = value.AsColor();
+                        return new JsonArray(c.R, c.G, c.B, c.A);
+                    }
                 default:
                     return JsonValue.Create(value.ToString());
             }

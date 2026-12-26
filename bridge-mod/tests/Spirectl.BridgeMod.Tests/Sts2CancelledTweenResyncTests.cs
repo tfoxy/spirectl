@@ -19,15 +19,15 @@ public sealed class Sts2CancelledTweenResyncTests
     {
         var bools = new[] { false, true };
         foreach (var enabled in bools)
-        foreach (var hasOpacityStep in bools)
-        foreach (var endAlphaVisible in bools)
-        {
-            var actual = Sts2CancelledTweenResync.ShouldForceOpacityResync(enabled, hasOpacityStep, endAlphaVisible);
-            var expected = Expected(enabled, hasOpacityStep, endAlphaVisible);
-            Assert.True(
-                actual == expected,
-                $"enabled={enabled} hasOpacityStep={hasOpacityStep} endAlphaVisible={endAlphaVisible}: expected {expected}, got {actual}");
-        }
+            foreach (var hasOpacityStep in bools)
+                foreach (var endAlphaVisible in bools)
+                {
+                    var actual = Sts2CancelledTweenResync.ShouldForceOpacityResync(enabled, hasOpacityStep, endAlphaVisible);
+                    var expected = Expected(enabled, hasOpacityStep, endAlphaVisible);
+                    Assert.True(
+                        actual == expected,
+                        $"enabled={enabled} hasOpacityStep={hasOpacityStep} endAlphaVisible={endAlphaVisible}: expected {expected}, got {actual}");
+                }
     }
 
     [Fact]
@@ -62,9 +62,9 @@ public sealed class Sts2CancelledTweenResyncTests
         // already-open window, never forces a from-cold re-emit) for every combo.
         var bools = new[] { false, true };
         foreach (var hasOpacityStep in bools)
-        foreach (var endAlphaVisible in bools)
-        {
-            Assert.False(Sts2CancelledTweenResync.ShouldForceOpacityResync(enabled: false, hasOpacityStep, endAlphaVisible));
-        }
+            foreach (var endAlphaVisible in bools)
+            {
+                Assert.False(Sts2CancelledTweenResync.ShouldForceOpacityResync(enabled: false, hasOpacityStep, endAlphaVisible));
+            }
     }
 }

@@ -26,7 +26,10 @@ public sealed partial class GrpcBridgeServiceTests
         Assert.Equal("catalog-notice", Assert.Single(catalog.Notices).Code);
         var completion = service.HandleCompleteConsoleArguments(new()
         {
-            RequestId = "complete", Command = "fight", Args = { "", "second" }, Prefix = "KN",
+            RequestId = "complete",
+            Command = "fight",
+            Args = { "", "second" },
+            Prefix = "KN",
         }).Success;
         Assert.Equal("complete", completion.RequestId);
         Assert.True(completion.KnownCommand);

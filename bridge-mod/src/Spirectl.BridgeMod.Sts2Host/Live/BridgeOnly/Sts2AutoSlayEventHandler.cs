@@ -162,7 +162,7 @@ internal sealed class Sts2AutoSlayEventHandler(
 #if STS2_API_V111
                 if (room!.Layout is NAncientEventLayout || room.CustomEventNode is NFakeMerchant)
 #endif
-                    customHandled = await waitForOptions(room!, ct);
+                customHandled = await waitForOptions(room!, ct);
                 continue;
             }
             if (eventIsActive && !customHandled && signals.Page != clickedPage

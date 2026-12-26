@@ -138,8 +138,10 @@ internal sealed class TweenScheduleRecord(ulong startedUsec)
     {
         var step = new Step
         {
-            DurationMs = durationMs, Parallel = Steps.Count > 0 && PendingParallel,
-            Trans = Trans, Ease = Ease
+            DurationMs = durationMs,
+            Parallel = Steps.Count > 0 && PendingParallel,
+            Trans = Trans,
+            Ease = Ease
         };
         Steps.Add(step);
         PendingParallel = DefaultParallel;

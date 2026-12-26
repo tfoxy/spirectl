@@ -150,77 +150,77 @@ public static class Sts2GodotSceneStateProducer
             case Godot.Variant.Type.NodePath:
                 return Sts2GodotSceneStateEncoding.TypeArgs("NodePath", value.AsString());
             case Godot.Variant.Type.Vector2:
-            {
-                var v = value.AsVector2();
-                return Sts2GodotSceneStateEncoding.TypeArgs("Vector2", (double)v.X, (double)v.Y);
-            }
-            case Godot.Variant.Type.Vector2I:
-            {
-                var v = value.AsVector2I();
-                return Sts2GodotSceneStateEncoding.TypeArgs("Vector2i", v.X, v.Y);
-            }
-            case Godot.Variant.Type.Vector3:
-            {
-                var v = value.AsVector3();
-                return Sts2GodotSceneStateEncoding.TypeArgs("Vector3", (double)v.X, (double)v.Y, (double)v.Z);
-            }
-            case Godot.Variant.Type.Vector3I:
-            {
-                var v = value.AsVector3I();
-                return Sts2GodotSceneStateEncoding.TypeArgs("Vector3i", v.X, v.Y, v.Z);
-            }
-            case Godot.Variant.Type.Vector4:
-            {
-                var v = value.AsVector4();
-                return Sts2GodotSceneStateEncoding.TypeArgs("Vector4", (double)v.X, (double)v.Y, (double)v.Z, (double)v.W);
-            }
-            case Godot.Variant.Type.Vector4I:
-            {
-                var v = value.AsVector4I();
-                return Sts2GodotSceneStateEncoding.TypeArgs("Vector4i", v.X, v.Y, v.Z, v.W);
-            }
-            case Godot.Variant.Type.Rect2:
-            {
-                var r = value.AsRect2();
-                return Sts2GodotSceneStateEncoding.TypeArgs("Rect2", (double)r.Position.X, (double)r.Position.Y, (double)r.Size.X, (double)r.Size.Y);
-            }
-            case Godot.Variant.Type.Rect2I:
-            {
-                var r = value.AsRect2I();
-                return Sts2GodotSceneStateEncoding.TypeArgs("Rect2i", r.Position.X, r.Position.Y, r.Size.X, r.Size.Y);
-            }
-            case Godot.Variant.Type.Color:
-            {
-                var c = value.AsColor();
-                return Sts2GodotSceneStateEncoding.TypeArgs("Color", (double)c.R, (double)c.G, (double)c.B, (double)c.A);
-            }
-            case Godot.Variant.Type.Transform2D:
-            {
-                var t = value.AsTransform2D();
-                return Sts2GodotSceneStateEncoding.TypeArgs("Transform2D",
-                    (double)t.X.X, (double)t.X.Y,
-                    (double)t.Y.X, (double)t.Y.Y,
-                    (double)t.Origin.X, (double)t.Origin.Y);
-            }
-            case Godot.Variant.Type.Object:
-            {
-                var obj = value.AsGodotObject();
-                if (obj is Godot.Resource resource)
                 {
-                    // An EXTERNAL resource (a real `res://…` file) -> path-first ExtResource ref.
-                    // A scene-LOCAL resource is inline: at runtime it either has no path (anonymous)
-                    // or a `res://scene.tscn::SubId` path (a `::` sub-resource id, NOT a fetchable
-                    // file). Both must be serialized into `subResources` so gsw resolves them — an
-                    // inline Gradient dropped as a bare `::` ExtResource ref renders particles white.
-                    return Sts2GodotSceneStateEncoding.IsExternalResourcePath(resource.ResourcePath)
-                        ? Sts2GodotSceneStateEncoding.ExtResourceRef(resource.ResourcePath)
-                        : Sts2GodotSceneStateEncoding.SubResourceRef(
-                            subResources.Register(resource, diagnostics));
+                    var v = value.AsVector2();
+                    return Sts2GodotSceneStateEncoding.TypeArgs("Vector2", (double)v.X, (double)v.Y);
                 }
-                diagnostics.Add(new GodotParseDiagnosticDto("warning", "object-not-resource",
-                    $"A non-Resource Object value was dropped ({obj?.GetType().Name ?? "null"})."));
-                return null;
-            }
+            case Godot.Variant.Type.Vector2I:
+                {
+                    var v = value.AsVector2I();
+                    return Sts2GodotSceneStateEncoding.TypeArgs("Vector2i", v.X, v.Y);
+                }
+            case Godot.Variant.Type.Vector3:
+                {
+                    var v = value.AsVector3();
+                    return Sts2GodotSceneStateEncoding.TypeArgs("Vector3", (double)v.X, (double)v.Y, (double)v.Z);
+                }
+            case Godot.Variant.Type.Vector3I:
+                {
+                    var v = value.AsVector3I();
+                    return Sts2GodotSceneStateEncoding.TypeArgs("Vector3i", v.X, v.Y, v.Z);
+                }
+            case Godot.Variant.Type.Vector4:
+                {
+                    var v = value.AsVector4();
+                    return Sts2GodotSceneStateEncoding.TypeArgs("Vector4", (double)v.X, (double)v.Y, (double)v.Z, (double)v.W);
+                }
+            case Godot.Variant.Type.Vector4I:
+                {
+                    var v = value.AsVector4I();
+                    return Sts2GodotSceneStateEncoding.TypeArgs("Vector4i", v.X, v.Y, v.Z, v.W);
+                }
+            case Godot.Variant.Type.Rect2:
+                {
+                    var r = value.AsRect2();
+                    return Sts2GodotSceneStateEncoding.TypeArgs("Rect2", (double)r.Position.X, (double)r.Position.Y, (double)r.Size.X, (double)r.Size.Y);
+                }
+            case Godot.Variant.Type.Rect2I:
+                {
+                    var r = value.AsRect2I();
+                    return Sts2GodotSceneStateEncoding.TypeArgs("Rect2i", r.Position.X, r.Position.Y, r.Size.X, r.Size.Y);
+                }
+            case Godot.Variant.Type.Color:
+                {
+                    var c = value.AsColor();
+                    return Sts2GodotSceneStateEncoding.TypeArgs("Color", (double)c.R, (double)c.G, (double)c.B, (double)c.A);
+                }
+            case Godot.Variant.Type.Transform2D:
+                {
+                    var t = value.AsTransform2D();
+                    return Sts2GodotSceneStateEncoding.TypeArgs("Transform2D",
+                        (double)t.X.X, (double)t.X.Y,
+                        (double)t.Y.X, (double)t.Y.Y,
+                        (double)t.Origin.X, (double)t.Origin.Y);
+                }
+            case Godot.Variant.Type.Object:
+                {
+                    var obj = value.AsGodotObject();
+                    if (obj is Godot.Resource resource)
+                    {
+                        // An EXTERNAL resource (a real `res://…` file) -> path-first ExtResource ref.
+                        // A scene-LOCAL resource is inline: at runtime it either has no path (anonymous)
+                        // or a `res://scene.tscn::SubId` path (a `::` sub-resource id, NOT a fetchable
+                        // file). Both must be serialized into `subResources` so gsw resolves them — an
+                        // inline Gradient dropped as a bare `::` ExtResource ref renders particles white.
+                        return Sts2GodotSceneStateEncoding.IsExternalResourcePath(resource.ResourcePath)
+                            ? Sts2GodotSceneStateEncoding.ExtResourceRef(resource.ResourcePath)
+                            : Sts2GodotSceneStateEncoding.SubResourceRef(
+                                subResources.Register(resource, diagnostics));
+                    }
+                    diagnostics.Add(new GodotParseDiagnosticDto("warning", "object-not-resource",
+                        $"A non-Resource Object value was dropped ({obj?.GetType().Name ?? "null"})."));
+                    return null;
+                }
             // Packed arrays gsw's particle/gradient readers consume as `{type,args}` call-values
             // (packedNumberArray / packedColorValues in godot-scene-web visual-2d.ts): floats flat,
             // colors flattened to r,g,b,a quads. Without these a Gradient's colors/offsets hit the
@@ -238,32 +238,32 @@ public static class Sts2GodotSceneStateProducer
                 return Sts2GodotSceneStateEncoding.TypeArgs("PackedInt64Array",
                     value.AsInt64Array().Select(i => (object?)i).ToArray());
             case Godot.Variant.Type.PackedColorArray:
-            {
-                var colors = value.AsColorArray();
-                var args = new List<object?>(colors.Length * 4);
-                foreach (var c in colors)
                 {
-                    args.Add((double)c.R);
-                    args.Add((double)c.G);
-                    args.Add((double)c.B);
-                    args.Add((double)c.A);
-                }
+                    var colors = value.AsColorArray();
+                    var args = new List<object?>(colors.Length * 4);
+                    foreach (var c in colors)
+                    {
+                        args.Add((double)c.R);
+                        args.Add((double)c.G);
+                        args.Add((double)c.B);
+                        args.Add((double)c.A);
+                    }
 
-                return Sts2GodotSceneStateEncoding.TypeArgs("PackedColorArray", args.ToArray());
-            }
+                    return Sts2GodotSceneStateEncoding.TypeArgs("PackedColorArray", args.ToArray());
+                }
             case Godot.Variant.Type.Array:
                 return value.AsGodotArray().Select(item => EncodeVariant(item, diagnostics, subResources)).ToList();
             case Godot.Variant.Type.Dictionary:
-            {
-                var result = new Dictionary<string, object?>();
-                var dict = value.AsGodotDictionary();
-                foreach (var key in dict.Keys)
                 {
-                    result[key.AsString()] = EncodeVariant(dict[key], diagnostics, subResources);
-                }
+                    var result = new Dictionary<string, object?>();
+                    var dict = value.AsGodotDictionary();
+                    foreach (var key in dict.Keys)
+                    {
+                        result[key.AsString()] = EncodeVariant(dict[key], diagnostics, subResources);
+                    }
 
-                return result;
-            }
+                    return result;
+                }
             default:
                 diagnostics.Add(new GodotParseDiagnosticDto("warning", "unhandled-variant-type",
                     $"Variant type '{value.VariantType}' has no faithful encoder; emitted empty args."));

@@ -46,16 +46,16 @@ public sealed class Sts2SpineEventBackgroundClipTests
     {
         var bools = new[] { false, true };
         foreach (var background in bools)
-        foreach (var charSelect in bools)
-        foreach (var still in bools)
-        foreach (var composed in bools)
-        {
-            var actual = Sts2SpineEventBackgroundClip.ResolveSpineClipLaneKind(background, charSelect, still, composed);
-            var expected = Expected(background, charSelect, still, composed);
-            Assert.True(
-                actual == expected,
-                $"background={background} charSelect={charSelect} still={still} composed={composed}: expected {expected}, got {actual}");
-        }
+            foreach (var charSelect in bools)
+                foreach (var still in bools)
+                    foreach (var composed in bools)
+                    {
+                        var actual = Sts2SpineEventBackgroundClip.ResolveSpineClipLaneKind(background, charSelect, still, composed);
+                        var expected = Expected(background, charSelect, still, composed);
+                        Assert.True(
+                            actual == expected,
+                            $"background={background} charSelect={charSelect} still={still} composed={composed}: expected {expected}, got {actual}");
+                    }
     }
 
     [Fact]
@@ -64,12 +64,12 @@ public sealed class Sts2SpineEventBackgroundClipTests
         // The merchant shop is NOT a background-still scene (IsBackgroundSpineStillScene returns false), so the
         // shop-crash guard is intact: it stays Generic (the proven-safe detach lane) for EVERY still/composed combo.
         foreach (var still in new[] { false, true })
-        foreach (var composed in new[] { false, true })
-        {
-            Assert.Equal(
-                LaneKind.Generic,
-                Sts2SpineEventBackgroundClip.ResolveSpineClipLaneKind(isBackgroundStillScene: false, isCharacterSelect: false, still, composed));
-        }
+            foreach (var composed in new[] { false, true })
+            {
+                Assert.Equal(
+                    LaneKind.Generic,
+                    Sts2SpineEventBackgroundClip.ResolveSpineClipLaneKind(isBackgroundStillScene: false, isCharacterSelect: false, still, composed));
+            }
     }
 
     [Fact]

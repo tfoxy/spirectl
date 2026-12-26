@@ -12,12 +12,17 @@ public sealed partial class BridgeRuntimeProtocolAdapter
             return new ConsoleCommandCatalogResult { Error = ToProtoBridgeError(result.Error) };
         var response = new ConsoleCommandCatalogResponse
         {
-            RequestId = result.RequestId, Source = ToProtoDataSource(result.Source), Provisional = result.Provisional,
+            RequestId = result.RequestId,
+            Source = ToProtoDataSource(result.Source),
+            Provisional = result.Provisional,
         };
         response.Commands.Add(result.Commands.Select(cmd => new ConsoleCommandDescriptor
         {
-            Name = cmd.Name, Usage = cmd.Usage, Description = cmd.Description,
-            Networked = cmd.Networked, DebugOnly = cmd.DebugOnly,
+            Name = cmd.Name,
+            Usage = cmd.Usage,
+            Description = cmd.Description,
+            Networked = cmd.Networked,
+            DebugOnly = cmd.DebugOnly,
         }));
         response.Notices.Add(result.Notices.Select(ToProtoConsoleNotice));
         return new ConsoleCommandCatalogResult { Success = response };
@@ -31,10 +36,15 @@ public sealed partial class BridgeRuntimeProtocolAdapter
             return new ConsoleCompletionResult { Error = ToProtoBridgeError(result.Error) };
         var response = new ConsoleCompletionResponse
         {
-            RequestId = result.RequestId, Command = result.Command, KnownCommand = result.KnownCommand,
-            ArgumentIndex = (uint)result.ArgumentIndex, CommonPrefix = result.CommonPrefix,
-            CompletionType = result.CompletionType, CommandPrefix = result.CommandPrefix,
-            Source = ToProtoDataSource(result.Source), Provisional = result.Provisional,
+            RequestId = result.RequestId,
+            Command = result.Command,
+            KnownCommand = result.KnownCommand,
+            ArgumentIndex = (uint)result.ArgumentIndex,
+            CommonPrefix = result.CommonPrefix,
+            CompletionType = result.CompletionType,
+            CommandPrefix = result.CommandPrefix,
+            Source = ToProtoDataSource(result.Source),
+            Provisional = result.Provisional,
         };
         foreach (var raw in result.Candidates)
         {

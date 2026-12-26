@@ -11,13 +11,13 @@ internal static class Sts2AutoSlayCombatChoices
 
     internal static IEnumerable<T?> Targets<T>(TargetType type, T local, IEnumerable<T> players,
         IEnumerable<T> hittableEnemies, Func<T, bool> isAlive) where T : class => type switch
-    {
-        TargetType.Self => isAlive(local) ? [local] : [],
-        TargetType.AnyAlly => players.Where(player => !ReferenceEquals(player, local) && isAlive(player)),
-        TargetType.AnyPlayer => players.Where(isAlive),
-        TargetType.AnyEnemy => hittableEnemies.Where(isAlive),
-        _ => [null],
-    };
+        {
+            TargetType.Self => isAlive(local) ? [local] : [],
+            TargetType.AnyAlly => players.Where(player => !ReferenceEquals(player, local) && isAlive(player)),
+            TargetType.AnyPlayer => players.Where(isAlive),
+            TargetType.AnyEnemy => hittableEnemies.Where(isAlive),
+            _ => [null],
+        };
 
     internal static T? PickPlayable<T>(IEnumerable<T> choices, ISet<T> attempted, Func<T, bool> canPlay, Rng random)
         where T : class
