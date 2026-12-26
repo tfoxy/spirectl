@@ -2230,19 +2230,121 @@ fn schedule_post_exit_event(action: ExitAction<'_>, watched: WatchedExit<'_>) ->
 
 /// What a watcher does to a settings file once the game has exited.
 #[derive(Clone, Copy)]
-#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", windows)),
+    allow(dead_code)
+)]
 enum ExitAction<'a> {
     Remove(&'a Path),
     Restore { path: &'a Path, backup: &'a Path },
+}
+
+/// What a forked watcher needs, made before the fork: after it, nothing may allocate.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct ForkedExitAction {
+    path: std::ffi::CString,
+    backup: Option<std::ffi::CString>,
+    null: fs::File,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl ForkedExitAction {
+    fn new(action: ExitAction<'_>) -> std::io::Result<Self> {
+        use std::os::unix::ffi::OsStrExt;
+
+        let c_path = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
+        let (path, backup) = match action {
+            ExitAction::Remove(path) => (c_path(path)?, None),
+            ExitAction::Restore { path, backup } => (c_path(path)?, Some(c_path(backup)?)),
+        };
+        let null = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/null")?;
+        Ok(Self { path, backup, null })
+    }
+
+    /// Detaches the forked watcher from the CLI's session and standard streams.
+    ///
+    /// # Safety
+    /// Only for the child of a fork; makes only async-signal-safe calls.
+    unsafe fn detach(&self) {
+        use std::os::fd::AsRawFd;
+
+        unsafe extern "C" {
+            fn setsid() -> i32;
+            fn dup2(old: i32, new: i32) -> i32;
+        }
+        unsafe {
+            setsid();
+            // Hold none of the CLI's pipes: a caller reading its output waits for them to close.
+            for standard in 0..3 {
+                dup2(self.null.as_raw_fd(), standard);
+            }
+        }
+    }
+
+    /// Removes or restores the file, then leaves the watcher.
+    ///
+    /// # Safety
+    /// Only for the child of a fork; makes only async-signal-safe calls.
+    unsafe fn perform(&self) -> ! {
+        use std::ffi::c_char;
+
+        #[cfg(target_os = "linux")]
+        type Mode = u32;
+        #[cfg(target_os = "macos")]
+        type Mode = u16;
+        unsafe extern "C" {
+            fn unlink(path: *const c_char) -> i32;
+            fn open(path: *const c_char, flags: i32, ...) -> i32;
+            fn creat(path: *const c_char, mode: Mode) -> i32;
+            fn read(fd: i32, buffer: *mut u8, count: usize) -> isize;
+            fn write(fd: i32, buffer: *const u8, count: usize) -> isize;
+            fn _exit(status: i32) -> !;
+        }
+        const O_RDONLY: i32 = 0;
+
+        unsafe {
+            let Some(backup) = self.backup.as_ref() else {
+                unlink(self.path.as_ptr());
+                _exit(0)
+            };
+            // The backup opens first, so a missing one leaves the settings file as it is.
+            let source = open(backup.as_ptr(), O_RDONLY);
+            if source < 0 {
+                _exit(1);
+            }
+            let target = creat(self.path.as_ptr(), 0o644);
+            if target < 0 {
+                _exit(1);
+            }
+            let mut buffer = [0u8; 4096];
+            loop {
+                let count = read(source, buffer.as_mut_ptr(), buffer.len());
+                if count <= 0 {
+                    _exit(i32::from(count < 0));
+                }
+                let mut written = 0;
+                while written < count as usize {
+                    let rest = &buffer[written..count as usize];
+                    let step = write(target, rest.as_ptr(), rest.len());
+                    if step <= 0 {
+                        _exit(1);
+                    }
+                    written += step as usize;
+                }
+            }
+        }
+    }
 }
 
 /// Forks a detached watcher that sleeps on a pidfd of each of `pids` and performs `action` once all
 /// have exited. Returns the watcher's pid.
 #[cfg(target_os = "linux")]
 fn spawn_after_exit(action: ExitAction<'_>, pids: &[u32]) -> std::io::Result<u32> {
-    use std::ffi::{CString, c_char, c_long, c_ulong};
+    use std::ffi::{c_long, c_ulong};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
 
     #[repr(C)]
     struct PollFd {
@@ -2253,32 +2355,16 @@ fn spawn_after_exit(action: ExitAction<'_>, pids: &[u32]) -> std::io::Result<u32
     unsafe extern "C" {
         fn syscall(number: c_long, ...) -> c_long;
         fn fork() -> i32;
-        fn setsid() -> i32;
-        fn dup2(old: i32, new: i32) -> i32;
         fn poll(fds: *mut PollFd, count: c_ulong, timeout_ms: i32) -> i32;
-        fn unlink(path: *const c_char) -> i32;
-        fn open(path: *const c_char, flags: i32, ...) -> i32;
-        fn creat(path: *const c_char, mode: u32) -> i32;
-        fn read(fd: i32, buffer: *mut u8, count: usize) -> isize;
-        fn write(fd: i32, buffer: *const u8, count: usize) -> isize;
         fn _exit(status: i32) -> !;
     }
     const SYS_CLOSE_RANGE: c_long = 436;
     const SYS_PIDFD_OPEN: c_long = 434;
     const POLLIN: i16 = 1;
-    const O_RDONLY: i32 = 0;
     const ESRCH: i32 = 3;
 
     // Everything that allocates happens before the fork.
-    let c_path = |path: &Path| CString::new(path.as_os_str().as_bytes());
-    let (path, backup) = match action {
-        ExitAction::Remove(path) => (c_path(path)?, None),
-        ExitAction::Restore { path, backup } => (c_path(path)?, Some(c_path(backup)?)),
-    };
-    let null = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/null")?;
+    let due = ForkedExitAction::new(action)?;
     let mut exits = Vec::with_capacity(pids.len());
     for &pid in pids {
         let pidfd = unsafe { syscall(SYS_PIDFD_OPEN, pid as c_long, 0 as c_long) };
@@ -2298,11 +2384,7 @@ fn spawn_after_exit(action: ExitAction<'_>, pids: &[u32]) -> std::io::Result<u32
     match unsafe { fork() } {
         -1 => Err(std::io::Error::last_os_error()),
         0 => unsafe {
-            setsid();
-            // Hold none of the CLI's pipes: a caller reading its output waits for them to close.
-            for standard in 0..3 {
-                dup2(null.as_raw_fd(), standard);
-            }
+            due.detach();
             let mut next = 3;
             for exit in &exits {
                 let fd = exit.as_raw_fd();
@@ -2334,37 +2416,133 @@ fn spawn_after_exit(action: ExitAction<'_>, pids: &[u32]) -> std::io::Result<u32
                     }
                 }
             }
-            let Some(backup) = backup.as_ref() else {
-                unlink(path.as_ptr());
-                _exit(0)
-            };
-            // The backup opens first, so a missing one leaves the settings file as it is.
-            let source = open(backup.as_ptr(), O_RDONLY);
-            if source < 0 {
-                _exit(1);
-            }
-            let target = creat(path.as_ptr(), 0o644);
-            if target < 0 {
-                _exit(1);
-            }
-            let mut buffer = [0u8; 4096];
-            loop {
-                let count = read(source, buffer.as_mut_ptr(), buffer.len());
-                if count <= 0 {
-                    _exit(i32::from(count < 0));
-                }
-                let mut written = 0;
-                while written < count as usize {
-                    let rest = &buffer[written..count as usize];
-                    let step = write(target, rest.as_ptr(), rest.len());
-                    if step <= 0 {
-                        _exit(1);
-                    }
-                    written += step as usize;
-                }
-            }
+            due.perform()
         },
         watcher => Ok(watcher as u32),
+    }
+}
+
+/// Forks a detached watcher that registers each of `pids` with a kqueue and performs `action` once
+/// all have exited. Returns the watcher's pid once it has reported that registration.
+///
+/// macOS has no pidfd, so an id could in theory be reused between matching the process and
+/// registering it here. That gap is milliseconds and is accepted.
+#[cfg(target_os = "macos")]
+fn spawn_after_exit(action: ExitAction<'_>, pids: &[u32]) -> std::io::Result<u32> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+
+    #[repr(C)]
+    struct KEvent {
+        ident: usize,
+        filter: i16,
+        flags: u16,
+        fflags: u32,
+        data: isize,
+        udata: *mut std::ffi::c_void,
+    }
+    unsafe extern "C" {
+        fn fork() -> i32;
+        fn getdtablesize() -> i32;
+        fn close(fd: i32) -> i32;
+        fn kqueue() -> i32;
+        fn kevent(
+            queue: i32,
+            changes: *const KEvent,
+            change_count: i32,
+            events: *mut KEvent,
+            event_count: i32,
+            timeout: *const std::ffi::c_void,
+        ) -> i32;
+        fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+        fn write(fd: i32, buffer: *const u8, count: usize) -> isize;
+        fn _exit(status: i32) -> !;
+    }
+    const EVFILT_PROC: i16 = -5;
+    const EV_ADD: u16 = 0x1;
+    const EV_ONESHOT: u16 = 0x10;
+    const NOTE_EXIT: u32 = 0x8000_0000;
+    const ESRCH: i32 = 3;
+    let event = |ident: usize| KEvent {
+        ident,
+        filter: EVFILT_PROC,
+        flags: EV_ADD | EV_ONESHOT,
+        fflags: NOTE_EXIT,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    let errno = || std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+
+    // Everything that allocates happens before the fork.
+    let due = ForkedExitAction::new(action)?;
+    let descriptors = unsafe { getdtablesize() };
+    // Carries the watcher's registration result back: an errno, or zero.
+    let (mut reader, writer) = std::io::pipe()?;
+
+    // SAFETY: the child makes only async-signal-safe calls and leaves through `_exit`.
+    match unsafe { fork() } {
+        -1 => Err(std::io::Error::last_os_error()),
+        0 => unsafe {
+            due.detach();
+            let report = writer.as_raw_fd();
+            for fd in (3..descriptors).filter(|fd| *fd != report) {
+                close(fd);
+            }
+            // A kqueue is not inherited across fork, so the watcher makes its own.
+            let queue = kqueue();
+            let mut failure = if queue < 0 { errno() } else { 0 };
+            let mut running = 0;
+            for (index, &pid) in pids.iter().enumerate() {
+                // A repeated id would replace its registration and report one exit.
+                if failure != 0 || pids[..index].contains(&pid) {
+                    continue;
+                }
+                let change = event(pid as usize);
+                if kevent(queue, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) == 0 {
+                    running += 1;
+                    continue;
+                }
+                // Gone since it was matched: nothing to wait for.
+                let error = errno();
+                if error != ESRCH {
+                    failure = error;
+                }
+            }
+            let status = failure.to_ne_bytes();
+            let sent = write(report, status.as_ptr(), status.len());
+            close(report);
+            if failure != 0 || sent != status.len() as isize {
+                _exit(1);
+            }
+            while running > 0 {
+                let mut exit = event(0);
+                let count = kevent(queue, std::ptr::null(), 0, &mut exit, 1, std::ptr::null());
+                if count > 0 {
+                    running -= count;
+                } else if std::io::Error::last_os_error().kind()
+                    != std::io::ErrorKind::Interrupted
+                {
+                    _exit(1);
+                }
+            }
+            due.perform()
+        },
+        watcher => {
+            // Without this end open here, a watcher that dies unreported ends the read.
+            drop(writer);
+            let mut status = [0; 4];
+            let registered = reader.read_exact(&mut status).and_then(|()| {
+                match i32::from_ne_bytes(status) {
+                    0 => Ok(watcher as u32),
+                    error => Err(std::io::Error::from_raw_os_error(error)),
+                }
+            });
+            if registered.is_err() {
+                // SAFETY: reaps the watcher forked above, which is exiting.
+                unsafe { waitpid(watcher, std::ptr::null_mut(), 0) };
+            }
+            registered
+        }
     }
 }
 
@@ -2400,7 +2578,7 @@ fn spawn_after_exit(action: ExitAction<'_>, pids: &[u32]) -> std::io::Result<u32
         .map(|watcher| watcher.id())
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn spawn_after_exit(_action: ExitAction<'_>, _pids: &[u32]) -> std::io::Result<u32> {
     Err(std::io::ErrorKind::Unsupported.into())
 }

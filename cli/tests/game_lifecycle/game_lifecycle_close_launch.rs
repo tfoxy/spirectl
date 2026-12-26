@@ -426,7 +426,13 @@ async fn game_launch_temporary_mod_loadout_restores_after_game_exit_save() {
     fs::create_dir_all(game_dir.path().join("mods/BaseLib")).expect("BaseLib dir");
     fs::create_dir_all(game_dir.path().join("mods/godotexplorer")).expect("godotexplorer dir");
 
-    let data_root = workspace.path().join("data");
+    // macOS ignores `XDG_DATA_HOME`: the temporary HOME keeps the profile lookup off a real one.
+    let home = workspace.path().join("home");
+    let data_root = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        workspace.path().join("data")
+    };
     let settings_path = data_root
         .join("SlayTheSpire2")
         .join("steam")
@@ -446,9 +452,18 @@ async fn game_launch_temporary_mod_loadout_restores_after_game_exit_save() {
 
     let socket_path = game_dir.path().join("spirectl-launch-loadout-restore.sock");
     let marker_path = workspace.path().join("game-exit-save.txt");
-    let listener = UnixListener::bind(&socket_path).expect("bind unix listener");
-    let service = StubBridgeGrpcService::new(MockScenario::MainMenu);
-    let server = ipc_bridge_support::spawn_unix_bridge_service(listener, service);
+    // Off Linux a reachable bridge reads as a running game that has to be stopped first, which macOS
+    // cannot do. There the launch goes without the bridge; the exit step is the same.
+    let attaches = !cfg!(target_os = "macos");
+    let server = attaches.then(|| {
+        let listener = UnixListener::bind(&socket_path).expect("bind unix listener");
+        let service = StubBridgeGrpcService::new(MockScenario::MainMenu);
+        ipc_bridge_support::spawn_unix_bridge_service(listener, service)
+    });
+    let mut enabled = vec!["godotexplorer".to_string()];
+    if attaches {
+        enabled.push("spirectlbridge".to_string());
+    }
 
     let restricted_settings = serde_json::to_string_pretty(&serde_json::json!({
         "mod_settings": {
@@ -485,11 +500,9 @@ printf done > "{}"
             launch_executable: Some(launcher.to_string_lossy().into_owned()),
             launch_working_dir: Some(workspace.path().to_string_lossy().into_owned()),
             mod_loadout: sts2::GameModLoadoutConfig {
-                enabled: Some(vec![
-                    "spirectlbridge".to_string(),
-                    "godotexplorer".to_string(),
-                ]),
+                enabled: Some(enabled),
                 temporary: true,
+                restore_after_no_bridge_ms: 0,
                 ..sts2::GameModLoadoutConfig::default()
             },
             ..GameConfig::default()
@@ -505,6 +518,7 @@ printf done > "{}"
     let config_path = config.path().to_string_lossy().into_owned();
     let workdir = workspace.path().to_path_buf();
     let xdg_data_home = data_root.to_string_lossy().into_owned();
+    let home = home.to_string_lossy().into_owned();
     let payload = tokio::task::spawn_blocking(move || {
         run_json_in_dir_with_env(
             &workdir,
@@ -519,7 +533,7 @@ printf done > "{}"
                 "--interval-ms",
                 "5",
             ],
-            &[("XDG_DATA_HOME", &xdg_data_home)],
+            &[("HOME", &home), ("XDG_DATA_HOME", &xdg_data_home)],
         )
     })
     .await
@@ -529,8 +543,8 @@ printf done > "{}"
     let post_exit = &payload["modLoadout"]["postExitRestore"];
     assert_eq!(post_exit["watching"], "game");
     assert_eq!(post_exit["pid"], payload["launch"]["pid"]);
-    // Only Linux and Windows have an exit event to wait on; elsewhere the game's save stands.
-    if cfg!(target_os = "linux") {
+    // Linux, macOS and Windows have an exit event to wait on; elsewhere the game's save stands.
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
         assert_eq!(post_exit["status"], "scheduled");
         wait_for_file(&marker_path);
         wait_for_json_file(&settings_path, &original_settings);
@@ -538,7 +552,9 @@ printf done > "{}"
         assert_eq!(post_exit["status"], "unsupported");
         wait_for_file(&marker_path);
     }
-    server.abort();
+    if let Some(server) = server {
+        server.abort();
+    }
 }
 
 #[cfg(unix)]

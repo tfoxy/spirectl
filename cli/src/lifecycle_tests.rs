@@ -1015,8 +1015,8 @@ fn launch_allowlist_post_exit_restores_every_profile() {
     let scheduled = schedule_prepared_mod_loadout_post_exit_restore(&mut prepared, child.id());
     child.kill().unwrap();
     child.wait().unwrap();
-    // Only Linux and Windows have an exit event to wait on.
-    let status = if cfg!(target_os = "linux") {
+    // Linux, macOS and Windows have an exit event to wait on.
+    let status = if cfg!(any(target_os = "linux", target_os = "macos")) {
         "scheduled"
     } else {
         "unsupported"
@@ -1030,7 +1030,7 @@ fn launch_allowlist_post_exit_restores_every_profile() {
         assert_eq!(post_exit["pid"], child.id());
         assert_eq!(post_exit["pids"], json!([child.id()]));
     }
-    if !cfg!(target_os = "linux") {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
         for path in &paths {
             assert_eq!(fs::read_to_string(path).unwrap(), "shutdown settings");
         }
@@ -1381,7 +1381,7 @@ fn launch_client_profile_preparation_failure_rolls_every_profile_back() {
 
 /// Schedules the exit watchers for a stand-in game, writes `path` as the game would while shutting
 /// down, then ends it and waits for the watchers.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn rewrite_at_shutdown(prepared: &mut Option<PreparedModLoadout>, path: &Path) -> Value {
     unsafe extern "C" {
         fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
@@ -1416,7 +1416,7 @@ fn rewrite_at_shutdown(prepared: &mut Option<PreparedModLoadout>, path: &Path) -
 }
 
 /// A client profile that already matches the allowlist is still put back: the game writes it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn launch_matching_client_profile_is_put_back_after_attach_and_after_exit() {
     // Client 1 reads the profile the loadout copies; client 2 has its own.
@@ -1456,7 +1456,7 @@ fn launch_matching_client_profile_is_put_back_after_attach_and_after_exit() {
 }
 
 /// Discovery skips a profile saved without a mod list, so only the client profile pass covers it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn launch_client_profile_without_a_mod_list_is_restored_on_the_exit_event() {
     let rig = ClientProfileRig::new();
@@ -1474,7 +1474,7 @@ fn launch_client_profile_without_a_mod_list_is_restored_on_the_exit_event() {
 }
 
 /// Both exit actions: the event-driven removal of a created file and the restore of an existing one.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn launch_client_profile_rewritten_at_shutdown_is_cleaned_up_after_exit() {
     for existing in [false, true] {
@@ -1491,6 +1491,57 @@ fn launch_client_profile_rewritten_at_shutdown_is_cleaned_up_after_exit() {
         rewrite_at_shutdown(&mut prepared, &client);
         assert_eq!(fs::read(&client).ok(), original, "existing: {existing}");
     }
+}
+
+/// The watcher acts only once every watched process has exited, one already gone among them.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn launch_exit_watcher_waits_for_every_watched_process() {
+    unsafe extern "C" {
+        fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    }
+    const WNOHANG: i32 = 1;
+
+    let rig = ClientProfileRig::new();
+    let client = rig.profile(2);
+    let (_, prepared) = rig.prepare(&["-clientId", "2"]);
+    let mut prepared = prepared.unwrap();
+    restore_prepared_mod_loadout(&mut prepared, "test");
+
+    let mut gone = Command::new("true").spawn().unwrap();
+    gone.wait().unwrap();
+    let mut first = Command::new("sleep").arg("30").spawn().unwrap();
+    let mut second = Command::new("sleep").arg("30").spawn().unwrap();
+    prepared.as_mut().unwrap().wrapped_game = Some(Ok(vec![gone.id(), first.id(), second.id()]));
+    fs::write(&client, "shutdown settings").unwrap();
+    let scheduled = schedule_prepared_mod_loadout_post_exit_restore(&mut prepared, gone.id());
+    // The client profile and the one it was copied from each have a watcher.
+    let watchers = scheduled["settingsFiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["watcherPid"].as_u64().expect("watcher pid") as i32)
+        .collect::<Vec<_>>();
+    assert_eq!(watchers.len(), 2, "{scheduled}");
+
+    first.kill().unwrap();
+    first.wait().unwrap();
+    // Time for a watcher that wrongly stops at one exit to do so.
+    thread::sleep(Duration::from_millis(200));
+    let mut status = 0;
+    for &watcher in &watchers {
+        assert_eq!(unsafe { waitpid(watcher, &mut status, WNOHANG) }, 0);
+    }
+    assert_eq!(fs::read_to_string(&client).unwrap(), "shutdown settings");
+
+    second.kill().unwrap();
+    second.wait().unwrap();
+    for watcher in watchers {
+        assert_eq!(unsafe { waitpid(watcher, &mut status, 0) }, watcher);
+        assert_eq!(status, 0);
+    }
+    // The launch created this profile, so the exit removes it.
+    assert!(!client.exists());
 }
 
 #[test]
