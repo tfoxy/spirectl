@@ -56,6 +56,34 @@ fn with_xdg_data_home<T>(data_home: &Path, body: impl FnOnce() -> T) -> T {
     result
 }
 
+/// Runs `body` with the game's data root inside `home`, wherever this platform puts it.
+fn with_user_data_root<T>(home: &Path, body: impl FnOnce(&Path) -> T) -> T {
+    let _guard = ENV_LOCK.lock().expect("env lock");
+    let replaced = [
+        ("HOME", home.to_path_buf()),
+        ("XDG_DATA_HOME", home.join("xdg-data")),
+        ("APPDATA", home.join("app-data")),
+    ];
+    let original = replaced.each_ref().map(|(name, _)| std::env::var_os(name));
+    // SAFETY: Serialize and restore the environment like with_xdg_data_home.
+    unsafe {
+        for (name, value) in &replaced {
+            std::env::set_var(name, value);
+        }
+    }
+    let result = body(&crate::host_paths::user_data_root().expect("user data root"));
+    // SAFETY: See the serialized environment mutation note above.
+    unsafe {
+        for ((name, _), value) in replaced.iter().zip(original) {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+    }
+    result
+}
+
 fn settings_save_value(entries: &[(&str, bool, &str)]) -> Value {
     json!({
         "mod_settings": {
@@ -1911,46 +1939,40 @@ fn workshop_allowlist_missing_workshop_directory_is_a_noop() {
 
 #[test]
 fn resolve_mod_settings_file_auto_finds_single_mod_capable_profile_without_hardcoded_id() {
-    let data_home = tempfile::tempdir().expect("data home");
-    let settings_path = data_home
-        .path()
-        .join("SlayTheSpire2/steam/123456789/settings.save");
-    write_settings_save(&settings_path, &[("BaseLib", true, "workshop")]);
-    fs::create_dir_all(data_home.path().join("SlayTheSpire2/steam/987654321"))
-        .expect("non-mod profile dir");
-    fs::write(
-        data_home
-            .path()
-            .join("SlayTheSpire2/steam/987654321/settings.save"),
-        "{}",
-    )
-    .expect("write non-mod settings");
+    let home = tempfile::tempdir().expect("home");
 
-    let resolved = with_xdg_data_home(data_home.path(), || {
-        resolve_mod_settings_file(&AppConfig::default(), None, "game mods settings", false)
-    })
-    .expect("resolve settings file");
+    let (resolved, settings_path) = with_user_data_root(home.path(), |data_root| {
+        let profiles = data_root.join("SlayTheSpire2/steam");
+        let settings_path = profiles.join("123456789/settings.save");
+        write_settings_save(&settings_path, &[("BaseLib", true, "workshop")]);
+        fs::create_dir_all(profiles.join("987654321")).expect("non-mod profile dir");
+        fs::write(profiles.join("987654321/settings.save"), "{}").expect("write non-mod settings");
 
-    assert_eq!(resolved.path, settings_path);
+        let resolved =
+            resolve_mod_settings_file(&AppConfig::default(), None, "game mods settings", false);
+        (resolved, settings_path)
+    });
+
+    assert_eq!(resolved.expect("resolve settings file").path, settings_path);
 }
 
 #[test]
 fn resolve_mod_settings_file_auto_reports_ambiguity_for_multiple_mod_capable_profiles() {
-    let data_home = tempfile::tempdir().expect("data home");
-    let first = data_home
-        .path()
-        .join("SlayTheSpire2/steam/111/settings.save");
-    let second = data_home
-        .path()
-        .join("SlayTheSpire2/steam/222/settings.save");
-    write_settings_save(&first, &[("BaseLib", true, "workshop")]);
-    write_settings_save(&second, &[("godotexplorer", false, "mods_directory")]);
+    let home = tempfile::tempdir().expect("home");
 
-    let error = with_xdg_data_home(data_home.path(), || {
-        resolve_mod_settings_file(&AppConfig::default(), None, "game mods settings", false)
-    })
-    .expect_err("multiple mod-capable settings files should fail");
+    let (resolved, first, second) = with_user_data_root(home.path(), |data_root| {
+        let profiles = data_root.join("SlayTheSpire2").join("steam");
+        let first = profiles.join("111").join("settings.save");
+        let second = profiles.join("222").join("settings.save");
+        write_settings_save(&first, &[("BaseLib", true, "workshop")]);
+        write_settings_save(&second, &[("godotexplorer", false, "mods_directory")]);
 
+        let resolved =
+            resolve_mod_settings_file(&AppConfig::default(), None, "game mods settings", false);
+        (resolved, first, second)
+    });
+
+    let error = resolved.expect_err("multiple mod-capable settings files should fail");
     assert_eq!(error.payload["error"]["code"], "settings_save_ambiguous");
     assert_eq!(
         error.payload["error"]["candidates"],
